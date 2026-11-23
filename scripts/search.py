@@ -79,6 +79,7 @@ SPACE = {
     "ensemble":       [1, 3],
     "mg_band":        [False, True],
     "co_menu":        [True, False],
+    "train_from":     ["", "2025-01-01"],
 }
 
 

@@ -254,6 +254,9 @@ class BaseLogic(ABC):
 # Volume band: roughly 150–900 MG, median ~300.
 # ═══════════════════════════════════════════════════════════════════════
 class TekionLogic(BaseLogic):
+    # Headcount bands (mg_band setting): since 2025 the veg counter on non-veg days is ~200 heads;
+    # the other groups sit at 350–600 (non-veg until 2024), 600–900 and above 900.
+    mg_bands = (300, 600, 900)
     @property
     def encoder_columns(self): return ["weekday","menu_items","sub_category","category","day_type","holiday_type","meal_day"]
     @property

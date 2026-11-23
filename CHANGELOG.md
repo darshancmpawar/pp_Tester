@@ -21,6 +21,15 @@ mean of 100 − |error %|, which reads higher; their "within ±10%" counts compa
 
 ---
 
+## 2026-11-23
+
+### Clario
+
+| Time | Change | Not changed | Result |
+|---|---|---|---|
+| — | **24 Jun 2026 dropped from the dataset** (9 rows). The 8 veg rows had vendor MG 35 for client MG 160, so eaten portions came out at 9–32 g (the days around it: 47–133 g). With 135 they would match a normal biryani day almost exactly (bread 51 vs 48 g, dal 48 vs 47 g, flavoured rice 132 vs 133 g), but the kitchen has not confirmed, so the day is left out rather than guessed. Rows deleted in Excel, so the file's formulas stay right; the other 2,980 rows are unchanged. Retrained with the same settings. | Settings, test days, standard portions | 5 models, mean of seeds 42/7/123, all 30 test days: within 5 g 164.7 → **171.0**/255 (per seed 161/172/161 → 170/171/172), within ±10% 182.3 → 182.7, days over 70% 14.7 → 15.7, kg short 61.0 → 59.4, kg over 160.7 → 154.6. Better on each set: Test 1 58.3 → 60.0, Test 2 56.3 → 59.0, sealed Test 3 50.0 → 52.0. October walk-forward 88.3 → 89.3 within 5 g, 97.3 → 96.7 within ±10%. **Kept; live model retrained** (seed 42: 170/255). |
+| — | **Tested and rejected: train only on recent days** (new setting `train_from`, for the biryani-day drift: eaten on biryani days fell every quarter, biryani 350 → 315 g, veg dry 120 → 99 g, white rice 70 → 55 g from 2025 Q1 to 2026 Q3, and the model over-cooked them by ~6 g). Rule fixed before: search keep rule against production on Test 1+2 (internal RMSE not used: the internal test rows change) and the October walk-forward not lower; 5 models, seeds 42/7/123; Test 3 sealed. | Live model | Production (24 Jun dropped): Test 1+2 within 5 g 119.0/171, ±10% 125.7, kitchen cost 154.1 kg, biryani days 39.0/65, October 89.3 / 96.7. From **Jul 2025** 118.3 / 126.3 / 153.7 / 36.7, October 82.7; from **Oct 2025** 120.0 / 124.0 / 167.9 / 41.3, October 78.3; from **Jan 2026** **124.7** / 128.7 / 166.2 (+8%) / 42.7, October 87.0 / 94.7. **None kept: production stays on all days.** Sealed Test 3, production: 52.0/84 within 5 g, 57.0 within ±10%, biryani days 16.3/38. `train_from` stays in the code only while Tekion's search tests it. |
+
 ## 2026-11-20
 
 ### Clario

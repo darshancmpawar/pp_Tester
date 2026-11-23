@@ -78,6 +78,9 @@ DEFAULT_PARAMS = {
     "mg_band":       False,
     # FALSE: the model ignores the other dishes on the day's menu (the co-menu input is zeroed).
     "co_menu":       True,
+    # A date (YYYY-MM-DD): train only on days from it on, e.g. when the kitchen changed its
+    # standards and headcount split. "" = every day in the dataset.
+    "train_from":    "",
     "val_split":     VAL_SPLIT,
     "test_size":     TEST_SIZE,
 }
@@ -138,6 +141,8 @@ def validate_params(params, where):
             raise ValueError(f"{where}: {k}={params[k]!r} — must be between 0 and 1.")
     if "learning_rate" in params and not params["learning_rate"] > 0:
         raise ValueError(f"{where}: learning_rate={params['learning_rate']!r} — must be above 0.")
+    if params.get("train_from") and pd.isna(pd.to_datetime(params["train_from"], format="%Y-%m-%d", errors="coerce")):
+        raise ValueError(f"{where}: train_from={params['train_from']!r} — must be a date YYYY-MM-DD, or empty.")
 
 def get_params(ck):
     """DEFAULT_PARAMS overlaid with this client's entry in model_params.json (validated)."""
@@ -167,9 +172,10 @@ def data_sha(ck, dataset_path, params):
 
 MG_BANDS = (60, 80, 120, 160)   # Clario's vendor ÷ client MG falls from ~0.93 (≤60) to ~0.84 (>160) across these
 
-def mg_band(mg):
-    """The client MG's band, "0" (≤60) to "4" (>160): the headcount input when the mg_band setting is on."""
-    return str(sum(float(mg or 0) > edge for edge in MG_BANDS))
+def mg_band(mg, edges=MG_BANDS):
+    """The client MG's band, "0" (≤ first edge) up: the headcount input when the mg_band setting is on.
+    A client's own edges come from its logic (mg_bands); MG_BANDS otherwise."""
+    return str(sum(float(mg or 0) > edge for edge in edges))
 
 NONVEG_DAY_ORDER = ("non-veg biryani", "non-veg gravy", "non-veg dry")   # the kitchen plans around the first
 
@@ -528,7 +534,7 @@ def prepare_dataset(ck, path, logic):
     # Derive weekday from date (not stored in most datasets).
     df["weekday"] = df["date"].dt.day_name().map(norm)
     if "client_mg" in df.columns:   # the headcount input, used only when the mg_band setting is on
-        df["mg_band"] = df["client_mg"].map(mg_band)
+        df["mg_band"] = df["client_mg"].map(lambda m: mg_band(m, getattr(logic, "mg_bands", MG_BANDS)))
 
     for col in logic.encoder_columns:
         if col not in df.columns and col in autofill_defaults:
@@ -753,6 +759,8 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
     df = prepare_dataset(ck, path, logic)
     if params["rebase"]:
         df = rebase_to_standards(df, pd.read_csv(standards_path(ck)))
+    if params["train_from"]:
+        df = df[df["date"] >= params["train_from"]].reset_index(drop=True)
 
     # ── Build item lookup maps ────────────────────────────────────────────────
     # These dicts map item name → sub-category / category. They are saved as
@@ -995,7 +1003,7 @@ def predict(ck, item, menu, mg, subcat, cat, weekday, logic,
         "day_type":      logic.canonicalize_day_type(day_type or "regular"),
         "holiday_type":  logic.canonicalize_holiday_type(holiday_type or "not applicable"),
         "meal_day":      logic.canonicalize_meal_day(meal_day or "veg"),
-        "mg_band":       mg_band(mg),
+        "mg_band":       mg_band(mg, getattr(logic, "mg_bands", MG_BANDS)),
     }
 
     # Load all encoders before the loop — one cache lookup per column, not one per iteration.

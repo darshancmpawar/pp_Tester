@@ -136,6 +136,22 @@ Don't start with the knobs: they gave Clario nothing. Work top-down:
 **A9. Portions that changed over time**
 - Check the median cooked per category per month. Clario's 2026 portions differed from 2025.
   That led to B1.
+- **Train only on recent days** (`train_from`) · Effort: Low · Clario, 23 Nov: on biryani days
+  people ate less every quarter (biryani 350 → 315 g, veg dry 120 → 99 g, white rice 70 → 55 g
+  from 2025 Q1 to 2026 Q3), and the model over-cooked them by about 6 g. Tested from Jul 2025,
+  Oct 2025 and Jan 2026 (5 models, 3 seeds; production 119.0 within 5 g on Test 1+2, kitchen
+  cost 154 kg, October 89.3):
+  - From Jan 2026: **124.7** within 5 g and biryani days 42.7 vs 39.0 of 65, but kitchen cost
+    **+8%** and October 87.0. From Oct 2025: 120.0, cost +9%, October 78.3. From Jul 2025: 118.3,
+    October 82.7.
+  - **REJECTED** for Clario: fewer days hit more dishes but miss the rest by more, and lose the
+    walk-forward. The drift needs data the model can use (people served on biryani days, B11),
+    not less data.
+
+**A12. One wrong number in a row** · Clario, 23 Nov: 24 Jun 2026 had vendor MG 35 for client MG
+160 (eaten 9–32 g against 47–133 g around it). The kitchen has not confirmed 135, so the day was
+dropped, not guessed. Delete rows in Excel when the file has formulas: other tools leave the
+formulas pointing at the wrong rows and drop their values. **KEPT**.
 
 **A10. Train on targets rounded to 5 g**
 - Effort: Low · Clario: within 107.7 vs 109.0; cost and real demand slightly worse.
@@ -548,34 +564,37 @@ A model can win on every test and still lose in the kitchen. Only the shadow tri
 | History | [CHANGELOG.md](CHANGELOG.md), `artifacts/<client>_training_log.csv` |
 | What to ask the kitchen | [KITCHEN_DATA_REQUEST.md](KITCHEN_DATA_REQUEST.md) |
 
-## Clario in production (20 Nov 2026)
+## Clario in production (23 Nov 2026)
 
 **Data:** the cleaned file: qty = per_pax × vendor MG, ideal pp = (qty − wastage) ÷ client MG.
-The test days are corrected the same way.
+The test days are corrected the same way. 24 Jun 2026 dropped (A12).
 
 **Settings:** category-offset target · pseudo-Huber, delta 0.005 · layers 64/32 · dropout 0.1 ·
 dish embedding 8 · **co-menu off** · **headcount band on** · calibration off · re-basing ·
 5 averaged models · Adam, learning rate 0.003 · batch 32 · early stopping 5 · kind of day from the
 menu · validation = newest 10% of training rows · internal test = 5% of days.
 
-**Results:**
+**Results** (5 models, mean of seeds 42 / 7 / 123):
 
 | Set | Within 5 g | Within ±10% |
 |---|---|---|
-| Test sets (corrected) | 161/255 | 180/255 |
-| October walk-forward | 91/135 | 98/135 |
+| Test sets (corrected) | 171.0/255 | 182.7/255 |
+| Sealed Test 3 | 52.0/84 (kitchen's own plan: 67/84) | 57.0/84 |
+| October walk-forward | 89.3/135 | 96.7/135 |
 | No-model baseline | 101/255 | 121/255 |
 
 Numbers from before 20 Nov were measured against the old quantities and are not comparable.
+Every comparison is a mean over at least 3 seeds; one seed is a quick look only.
 
 For a new client these settings are one candidate to test, not the default: start from
 `DEFAULT_PARAMS`, record that baseline, then follow Part 1.
 
 **Still open for Clario:**
 - **Shortages:** the run-out headcount (B11).
-- **24 Jun 2026:** vendor MG 35 for client MG 160 in the cleaned file. Probably 135; waiting on
-  the kitchen.
-- **The model now leans over:** bias +3.2 g on the test days, 63 kg short vs 171 kg over. It
+- **Biryani days:** 43% within 5 g on Test 3 against 78% on veg days (the kitchen: 74% / 85%).
+  The cause is a drift (people eat less on biryani days every quarter); training on recent days
+  only did not fix it (A9). Needs people served on biryani days (B11).
+- **The model leans over:** bias +2.8 g on the test days, 59 kg short vs 155 kg over. It
   traded shortages for waste.
 - **Waiting on the kitchen:** everyday bread (60 or 66 g) and Wednesday Healthy Rice (100 or
   120 g).

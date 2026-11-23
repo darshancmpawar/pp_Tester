@@ -70,8 +70,9 @@ SETTING_NOTES = {
     "rebase":        "TRUE = scale past rows to today's standard portions (data/<client>_standard_portions.csv)",
     "early_stopping": "always on: stop after N epochs without improvement, keep the best (epochs = maximum)",
     "ensemble":      "how many models (different random starts) are trained and averaged; 1 = a single model",
-    "mg_band":       "TRUE = the day's client MG, in bands (60 / 80 / 120 / 160), is an input",
+    "mg_band":       "TRUE = the day's client MG, in bands (the client's own edges; Clario 60 / 80 / 120 / 160), is an input",
     "co_menu":       "FALSE = ignore the other dishes on the day's menu",
+    "train_from":    "train only on days from this date (YYYY-MM-DD); empty = every day",
     "item_emb_dim":  "embedding width for the dish and its co-menu",
     "val_split":     "fraction of training rows watched as validation",
     "test_size":     "fraction of dataset days held out as the internal test set",
@@ -213,6 +214,8 @@ def evaluate_test_set(ck, info, L):
     df = ml_core.prepare_dataset(ck, info["dataset"], L)
     if ml_core.get_params(ck)["rebase"]:   # judged at today's standards, as it was trained
         df = ml_core.rebase_to_standards(df, pd.read_csv(ml_core.standards_path(ck)))
+    if ml_core.get_params(ck)["train_from"]:   # the same rows training split
+        df = df[df["date"] >= ml_core.get_params(ck)["train_from"]].reset_index(drop=True)
     columns = ml_core.load_map(ck, "features")
     encoders = {c: ml_core.load_enc(ck, c) for c in columns}
     try:
@@ -478,6 +481,8 @@ def parse_settings(path):
                 params[key] = str(v).strip().lower() in ("true", "1", "yes")
             elif key in ("optimizer", "loss", "activation", "target_mode"):
                 params[key] = str(v).strip().lower()
+            elif key == "train_from":
+                params[key] = str(pd.Timestamp(v).date())
             elif key in ("epochs", "batch", "item_emb_dim", "early_stopping", "seed", "ensemble"):
                 params[key] = int(float(v))
             else:

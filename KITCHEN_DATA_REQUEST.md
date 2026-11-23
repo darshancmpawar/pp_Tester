@@ -4,9 +4,9 @@
 
 ## Why we need this
 
-The app's quantity suggestion for Clario lunch is now within 5 g per person of what was eaten for about 3 of every 4 dishes, on days it had never seen. To beat the kitchen's own plan, it needs four things only the kitchen can give.
+The app's quantity suggestion for Clario lunch is now within 5 g per person of what was eaten for about 3 of every 5 dishes, on days it had never seen. To beat the kitchen's own plan, it needs four things only the kitchen can give.
 
-On 13–29 Oct 2026 the app was within 5 g on 61 of 84 dishes; the kitchen's own cooked amount was within 5 g on 70 of 84. Biryani days are the weakest: 66% of dishes within 5 g, against 86% on veg days.
+On 13–29 Oct 2026 the app was within 5 g on 52 of 84 dishes (average of 3 trainings); the kitchen's own cooked amount was within 5 g on 67 of 84. Biryani days are the weakest: 43% of the app's dishes within 5 g (the kitchen 74%), against 78% on veg days (the kitchen 85%). Figures since 20 Nov 2026 count food as cooked for the vendor MG; earlier versions of this page used the client MG and read higher.
 
 - **Biryani-day portions** are our estimate from past data, not the kitchen's standard.
 - **People served** is assumed to equal client MG; we do not know how many actually ate.
