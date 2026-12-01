@@ -29,6 +29,7 @@ class MockLogic:
     default_bump = 0.01
     vendor_floor_ratio = 0.825
     vendor_mg_method = "tekion_2group"
+    split_veg_mg = False
     day_reductions = {
         "monday": 0.23, "tuesday": 0.21, "wednesday": 0.21,
         "thursday": 0.22, "friday": 0.23,
@@ -80,6 +81,10 @@ class ThreeGroupLogic(MockLogic):
 class DayBasedLogic(MockLogic):
     vendor_mg_method = "day_based"
     vendor_floor_ratio = 0.0
+
+
+class SplitVegLogic(MockLogic):
+    split_veg_mg = True   # a client whose veg dishes on non-veg days are for the veg eaters only
 
 
 @pytest.fixture
@@ -339,6 +344,17 @@ class TestVendorPlan3Group:
         assert vmg > 0
         assert vmg % 5 == 0
 
+    def test_day_without_nonveg_averages_the_groups_it_has(self):
+        """No non-veg dish: (star + rest) / 2, not / 3 with a 0 (Odessia veg day: 160 instead of ~240)."""
+        logic = ThreeGroupLogic()
+        df = pd.DataFrame([
+            {"Category": "flavoured rice", "Item": "x", "Client PP": 0.10, "Vendor PP": 0.11, "Total Qty": 30, "Vendor MG": 260},
+            {"Category": "indian bread", "Item": "y", "Client PP": 0.05, "Vendor PP": 0.06, "Total Qty": 15, "Vendor MG": 240},
+        ])
+        _, vmg, _ = vendor_plan(df, df.to_dict("records"), client_mg=280, is_nonveg_day=False,
+                                nonveg_cat=None, logic=logic, weekday="monday")
+        assert vmg == 240          # (260 + 240) / 2 = 250, tier -10
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # VENDOR PLAN — DAY BASED
@@ -467,6 +483,19 @@ class TestAggressivePlan:
         # 3-group never produces a separate nv MG
         assert adj_nv == 0
 
+    def test_3group_nonveg_row_gets_the_shared_mg(self):
+        """One headcount for everyone: the non-veg row's Vendor PP is its kg / the shared MG, never 0."""
+        logic = ThreeGroupLogic()
+        vp = pd.DataFrame([
+            {"Category": "non veg biryani", "Item": "b", "Vendor PP": 0.15, "Ordered Qty": 33.0},
+            {"Category": "flavoured rice", "Item": "r", "Vendor PP": 0.10, "Ordered Qty": 25.8},
+        ])
+        ag, adj_t, adj_nv, _ = aggressive_plan(vp, vp.to_dict("records"), final_veg_mg=220, avg_nonveg_mg=0,
+                                               is_nonveg_day=True, nonveg_cat="non veg biryani", logic=logic,
+                                               method_groups=3)
+        assert adj_nv == 0 and adj_t > 0
+        assert ag.loc[0, "Vendor PP"] > 0
+
     def test_zero_vendor_pp_does_not_crash(self, logic):
         """If Vendor PP is 0, AMG calculation must use safe division."""
         vp = pd.DataFrame([
@@ -477,6 +506,40 @@ class TestAggressivePlan:
         # Should not raise
         aggressive_plan(vp, results, final_veg_mg=100, avg_nonveg_mg=0,
                         is_nonveg_day=False, nonveg_cat=None, logic=logic, method_groups=2)
+
+
+class TestSplitVegMg:
+    """A Tekion non-veg day: 1,050 heads, about 210 veg eaters, veg dishes predicted for them."""
+    def _nv_day(self):
+        df = pd.DataFrame([
+            {"Category": "flavoured rice", "Item": "pulao", "Client PP": 0.08, "Vendor PP": 0.09,
+             "Total Qty": 16.8, "Vendor MG": 187},
+            {"Category": "dal", "Item": "dal", "Client PP": 0.06, "Vendor PP": 0.07,
+             "Total Qty": 12.6, "Vendor MG": 180},
+            {"Category": "non veg curry", "Item": "chicken", "Client PP": 0.14, "Vendor PP": 0.15,
+             "Total Qty": 117.6, "Vendor MG": 784},
+        ])
+        return df, df.to_dict("records")
+
+    def test_vendor_veg_mg_is_the_veg_eaters(self):
+        df, results = self._nv_day()
+        vp, vmg, nvmg = vendor_plan(df, results, client_mg=1050, is_nonveg_day=True,
+                                    nonveg_cat="non veg curry", logic=SplitVegLogic(), weekday="monday")
+        assert (vmg, nvmg) == (185, 765)            # unsplit would show veg 185 − 765 → 0
+        veg = vp[vp["Category"] != "non veg curry"]
+        assert veg["Ordered Qty"].sum() == pytest.approx(16.8 + 13.0)   # 185 × 0.07 = 12.95 → 13.0
+
+    def test_aggressive_keeps_veg_and_nonveg_apart(self):
+        df, results = self._nv_day()
+        logic = SplitVegLogic()
+        vp, _, _ = vendor_plan(df, results, client_mg=1050, is_nonveg_day=True,
+                               nonveg_cat="non veg curry", logic=logic, weekday="monday")
+        ag, adj_t, adj_nv, adj_v = aggressive_plan(vp, results, final_veg_mg=183.5, avg_nonveg_mg=784,
+                                                   is_nonveg_day=True, nonveg_cat="non veg curry",
+                                                   logic=logic, method_groups=2)
+        assert (adj_v, adj_nv, adj_t) == (170, 775, 945)
+        # unsplit caps non-veg at the veg figure (170): chicken PP would be 118.8 / 170 ≈ 0.70 kg
+        assert ag.set_index("Item").loc["chicken", "Vendor PP"] == pytest.approx(0.155)
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -1,4 +1,7 @@
 """
+SUPERSEDED for choosing settings (1 Dec): use scripts/site_search.py (pp only, the owner's rule since 25 Nov). This file
+is kept for the constants site_search.py and backtest.py share (SEEDS, MIN_GAIN, RMSE_TOL, MG_POWERS) and its tests.
+
 Reliable model search for one client: every setting on its own against production,
 then every combination of the settings that won.
 
@@ -74,9 +77,10 @@ SPACE = {
     "activation":     ["relu", "leaky_relu", "elu", "gelu", "tanh"],
     "target_mode":    ["raw", "category_offset"],
     "mask_padding":   [False, True],
-    "calibrate":      [False, True],
     "rebase":         [False, True],
     "ensemble":       [1, 3],
+    "mg_band":        [False, True],
+    "co_menu":        [True, False],
 }
 
 
