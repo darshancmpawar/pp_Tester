@@ -66,13 +66,25 @@ SETTING_NOTES = {
     "dropout":       "fraction of layer-1 outputs dropped while training",
     "target_mode":   "raw = predict ideal_pp | category_offset = predict gap from category mean",
     "mask_padding":  "TRUE = ignore empty co-menu slots when averaging the day's menu",
-    "calibrate":     "TRUE = add each category's typical miss on the newest (validation) days to its predictions",
-    "rebase":        "TRUE = scale past rows to today's standard portions (data/<client>_standard_portions.csv)",
+    "rebase":        "TRUE = scale past rows to today's standard portions (data/<client>_standard_portions.csv); "
+                     "AUTO = today's standard = median cooked per person of the newest 90 training days; "
+                     "EATEN = the same from what was eaten (ideal_pp)",
     "early_stopping": "always on: stop after N epochs without improvement, keep the best (epochs = maximum)",
     "ensemble":      "how many models (different random starts) are trained and averaged; 1 = a single model",
     "mg_band":       "TRUE = the day's client MG, in bands (the client's own edges; Clario 60 / 80 / 120 / 160), is an input",
     "co_menu":       "FALSE = ignore the other dishes on the day's menu",
-    "train_from":    "train only on days from this date (YYYY-MM-DD); empty = every day",
+    "calendar":      "month / month_part (early 1-10, mid 11-20, late) / both as inputs; FALSE = none",
+    "shortage_weight": "1 = symmetric; above 1 = a shortage costs that many times an over in training (search-only)",
+    "l2":            "L2 weight decay on the hidden layers; 0 = none (search-only)",
+    "dropout2":      "a second dropout after the last hidden layer; 0 = none (search-only)",
+    "batch_norm":    "TRUE = batch normalisation after each hidden layer (search-only)",
+    "lr_schedule":   "plateau = halve the learning rate when validation stops improving; FALSE = none (search-only)",
+    "bias_tilt":     "TRUE = add each category's median miss on the newest training days to its predictions (search-only)",
+    "rebase_days":   "auto / eaten re-basing: today's standard = the newest this-many training days (default 90); "
+                     "the rule's window",
+    "model":         "neural = the trained network | rule = no network: the category's median eaten per head over the "
+                     "newest rebase_days days (+ the dish's own gap); needs rebase EATEN",
+    "rule_dish_servings": "rule: add each dish's usual gap to its category, from its last this-many servings; 0 = category only",
     "item_emb_dim":  "embedding width for the dish and its co-menu",
     "val_split":     "fraction of training rows watched as validation",
     "test_size":     "fraction of dataset days held out as the internal test set",
@@ -212,10 +224,23 @@ def learning_curves(ck, out_dir):
 
 def evaluate_test_set(ck, info, L):
     df = ml_core.prepare_dataset(ck, info["dataset"], L)
-    if ml_core.get_params(ck)["rebase"]:   # judged at today's standards, as it was trained
-        df = ml_core.rebase_to_standards(df, pd.read_csv(ml_core.standards_path(ck)))
-    if ml_core.get_params(ck)["train_from"]:   # the same rows training split
-        df = df[df["date"] >= ml_core.get_params(ck)["train_from"]].reset_index(drop=True)
+    p = ml_core.get_params(ck)
+    if p["model"] == "rule":   # the rule's table built without the internal test days, scored on them
+        train_idx, test_idx = ml_core.split_train_test(df, p["test_size"])
+        train = df.iloc[train_idx]
+        table = ml_core.rule_table(train, p["rebase_days"], p["rule_dish_servings"])
+        kind = (df["date"].map(df.groupby("date")["category"].apply(ml_core.day_kind))
+                if getattr(L, "meal_day_from_menu", False) else pd.Series("", index=df.index))   # as predict() reads it
+        df = df.assign(actual=df["ideal_pp"], pred=pd.to_numeric(pd.Series(
+            [ml_core.rule_pp(table, c, d, k) for c, d, k in zip(df["category"], df["menu_items"], kind)],
+            index=df.index, dtype=object)))
+        test = df.iloc[test_idx].copy()
+        val = df.iloc[train_idx[int(len(train_idx) * (1 - p["val_split"])):]].copy()
+        test["baseline"] = test["category"].map(train.groupby("category")["ideal_pp"].mean()).fillna(train["ideal_pp"].mean())
+        return df, train, test, val
+    if p["rebase"]:   # judged at today's standards, as it was trained
+        df = ml_core.rebase_base(df, p)
+        df = ml_core.rebase_to_standards(df, ml_core.standards_for(ck, df, p))
     columns = ml_core.load_map(ck, "features")
     encoders = {c: ml_core.load_enc(ck, c) for c in columns}
     try:
@@ -228,21 +253,19 @@ def evaluate_test_set(ck, info, L):
     params = ml_core.get_params(ck)
     train_idx, test_idx = ml_core.split_train_test(df, params["test_size"])
     models = ml_core.load_models(ck)
-    offsets, calibration = ml_core.load_offsets(ck), ml_core.load_calibration(ck)
+    offsets = ml_core.load_offsets(ck)
 
     def predicted(idx):
         """pred = the average, as predict() serves it; pred_1, pred_2, … = each model alone,
-        with the same offset and calibration; calibration kept to take it back out."""
+        with the same offset."""
         rows = df.iloc[idx].copy()
         rows["actual"] = y[idx]
         offset = (rows["category"].map(lambda c: ml_core.category_offset(offsets, c)).to_numpy(dtype=float)
                   if offsets is not None else 0.0)   # category_offset model predicts the gap from the category mean
-        rows["calibration"] = rows["category"].map(lambda c: (calibration or {}).get(ml_core.token(c), 0.0))
-        shift = offset + rows["calibration"].to_numpy()
         raw = [m.predict([a[idx] for a in X], verbose=0).flatten() for m in models]
         for i, p in enumerate(raw, 1):
-            rows[f"pred_{i}"] = p + shift
-        rows["pred"] = np.mean(raw, axis=0) + shift   # as predict() serves it: average, then shift
+            rows[f"pred_{i}"] = p + offset
+        rows["pred"] = np.mean(raw, axis=0) + offset   # as predict() serves it: average, then offset
         return rows
 
     test = predicted(test_idx)
@@ -292,7 +315,8 @@ def evaluate_current(ck):
     sets += [(str(t), g) for t, g in c.groupby("test")] if c["test"].notna().any() else []
     sets += [("All test cases", c), ("All test cases — category average, no model", no_model)]
     # Each averaged model alone, scored exactly like the overall table (so the average's row equals it).
-    n = len(ml_core.load_models(ck))
+    rule = ml_core.get_params(ck)["model"] == "rule"   # no averaged models, no learning curve
+    n = 0 if rule else len(ml_core.load_models(ck))
     columns = [(f"Model {i}", f"pred_{i}") for i in range(1, n + 1)] + ([(f"Average of {n} (used)", "pred")] if n > 1 else [])
 
     def scored(name, col):
@@ -300,9 +324,9 @@ def evaluate_current(ck):
         return {"Model": name, "Validation RMSE (pp)": v["RMSE (pp)"], "Internal test RMSE (pp)": t["RMSE (pp)"],
                 "Internal test within 5 g (%)": t["Within 5 g (%)"]}
     models = [scored(name, col) for name, col in columns]
-    # The learning curve's number, recomputed now: model 1 on the validation rows before calibration,
+    # The learning curve's number, recomputed now: model 1 on the validation rows,
     # as Keras measured it during training (kg/person). It must match the curve at the kept epoch.
-    curve_check = float(np.sqrt(np.mean((val["pred_1"] - val["calibration"] - val["actual"]) ** 2)))
+    curve_check = float("nan") if rule else float(np.sqrt(np.mean((val["pred_1"] - val["actual"]) ** 2)))
     return {"cases": cases, "overall": [efficiency(name, frame) for name, frame in sets],
             "models": models, "curve_check": curve_check}
 
@@ -477,13 +501,18 @@ def parse_settings(path):
             v = sheet.at[key, name]
             if key == "dense_units":
                 params[key] = [int(float(u)) for u in str(v).split(",")]
-            elif key in ("mask_padding", "calibrate", "rebase", "mg_band", "co_menu"):
-                params[key] = str(v).strip().lower() in ("true", "1", "yes")
-            elif key in ("optimizer", "loss", "activation", "target_mode"):
+            elif key == "rebase" and str(v).strip().lower() in ("auto", "eaten"):
                 params[key] = str(v).strip().lower()
-            elif key == "train_from":
-                params[key] = str(pd.Timestamp(v).date())
-            elif key in ("epochs", "batch", "item_emb_dim", "early_stopping", "seed", "ensemble"):
+            elif key == "calendar":
+                params[key] = str(v).strip().lower() if str(v).strip().lower() in ("month", "month_part", "both") else False
+            elif key == "lr_schedule":
+                params[key] = "plateau" if str(v).strip().lower() == "plateau" else False
+            elif key in ("mask_padding", "rebase", "mg_band", "co_menu", "batch_norm", "bias_tilt"):
+                params[key] = str(v).strip().lower() in ("true", "1", "yes")
+            elif key in ("optimizer", "loss", "activation", "target_mode", "model"):
+                params[key] = str(v).strip().lower()
+            elif key in ("epochs", "batch", "item_emb_dim", "early_stopping", "seed", "ensemble", "rebase_days",
+                         "rule_dish_servings"):
                 params[key] = int(float(v))
             else:
                 params[key] = float(v)
@@ -498,7 +527,7 @@ def params_text(p):
             f"optimizer={p['optimizer']}, loss={p['loss']}, activation={p['activation']}, "
             f"layers={','.join(str(u) for u in p['dense_units'])}, dropout={p['dropout']}, "
             f"item_emb={p['item_emb_dim']}, target={p['target_mode']}, mask_padding={p['mask_padding']}, "
-            f"early_stopping={p['early_stopping']}, calibrate={p['calibrate']}, rebase={p['rebase']}")
+            f"early_stopping={p['early_stopping']}, rebase={p['rebase']}")
 
 
 # ── Section 5: the test-case days ──────────────────────────────────────────

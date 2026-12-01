@@ -1,0 +1,37 @@
+category,day,grams
+dal,non veg biryani,62.7127172918573
+dal,non veg curry,60.952380952381
+dal,veg,71.875
+flavoured rice,non veg biryani,82.5297346752059
+flavoured rice,non veg curry,85.3274044795784
+flavoured rice,veg,99.6
+indian bread,non veg biryani,43.8
+indian bread,non veg curry,52.952380952381
+indian bread,veg,54.6666666666667
+non veg biryani,non veg biryani,293.392857142857
+non veg curry,non veg curry,135.073779795687
+rasam,non veg biryani,23.3
+rasam,non veg curry,24.4675324675325
+rasam,veg,25.4444444444444
+sambar,non veg biryani,32.9871912168344
+sambar,non veg curry,33.0692640692641
+sambar,veg,44.0
+veg curry,non veg biryani,72.9047619047619
+veg curry,non veg curry,86.2851952770209
+veg curry,veg,90.57916666666665
+veg dry,non veg biryani,62.3333333333333
+veg dry,non veg curry,62.69884815457025
+veg dry,veg,70.93749999999999
+white rice,non veg biryani,42.7142857142857
+white rice,non veg curry,88.7
+white rice,veg,91.2941176470588
+dal,,66.7272727272728
+flavoured rice,,88.08809523809525
+indian bread,,53.908045977011504
+non veg biryani,,293.392857142857
+non veg curry,,135.073779795687
+rasam,,24.4675324675325
+sambar,,35.1195542046606
+veg curry,,87.75252525252525
+veg dry,,66.2666666666667
+white rice,,90.375

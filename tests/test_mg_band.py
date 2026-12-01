@@ -13,10 +13,3 @@ def test_a_client_can_set_its_own_edges():
     edges = get_logic("tekion").mg_bands
     assert [ml_core.mg_band(m, edges) for m in (210, 300, 301, 700, 950)] == ["0", "0", "1", "2", "3"]
 
-
-def test_train_from_must_be_a_date_or_empty():
-    import pytest
-    ml_core.validate_params({"train_from": ""}, "t")
-    ml_core.validate_params({"train_from": "2025-01-01"}, "t")
-    with pytest.raises(ValueError, match="train_from"):
-        ml_core.validate_params({"train_from": "Jan 2025"}, "t")

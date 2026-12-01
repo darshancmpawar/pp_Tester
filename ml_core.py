@@ -23,7 +23,7 @@ os.makedirs(ARTIFACT_DIR, exist_ok=True)
 # constants in this block are shared by every client (changing them changes the
 # data pipeline or the test split). The per-client knobs — epochs, batch size,
 # learning rate, head size, dropout, item embedding width — live in
-# model_params.json, edited by hand from what `python scripts/search.py` finds.
+# model_params.json, edited by hand from what `python scripts/site_search.py <client>` finds.
 # A client missing from that file trains with DEFAULT_PARAMS. After editing it,
 # run `python scripts/train.py`: it retrains exactly the clients whose settings,
 # dataset, standard portions or test-case days changed since their last training
@@ -62,13 +62,12 @@ DEFAULT_PARAMS = {
     # better validation loss and keeps the weights from the best epoch. Those extra
     # epochs also show on the learning curve, proving the kept epoch is the best.
     "early_stopping": 5,
-    # TRUE: after training, each category's typical miss on the validation rows (the newest
-    # training days) is added to its predictions, so the model follows the current standard
-    # portion instead of a blend of old and new ones. See category_calibration.
-    "calibrate":     False,
     # TRUE: before training, every row is scaled to TODAY's standard portion for its
     # category (data/<client>_standard_portions.csv): × today's standard ÷ the standard
     # in force that month. Recomputed at every retrain. See rebase_to_standards.
+    # "auto": today's standard comes from the data instead of the kitchen (auto_standards).
+    # "eaten": as "auto", but read from what was eaten (ideal_pp) instead of cooked (per_pax). The owner's rule
+    # (26 Nov): every client trains on eaten only, so set "eaten" in model_params.json once its search confirms it.
     "rebase":        False,
     # How many models are trained (same data, different random starts) and averaged.
     # Averaging cancels each model's random quirks: steadier, and it cannot overfit more.
@@ -78,9 +77,20 @@ DEFAULT_PARAMS = {
     "mg_band":       False,
     # FALSE: the model ignores the other dishes on the day's menu (the co-menu input is zeroed).
     "co_menu":       True,
-    # A date (YYYY-MM-DD): train only on days from it on, e.g. when the kitchen changed its
-    # standards and headcount split. "" = every day in the dataset.
-    "train_from":    "",
+    # Calendar inputs (TUNING_GUIDE B6): "month", "month_part" (early 1-10 / mid 11-20 / late), "both"; False = none.
+    "calendar":      False,
+    # Search-only options from the tuning PDF (owner, 26 Nov: test them for every client; off unless a search keeps one):
+    "shortage_weight": 1.0,     # > 1: a shortage (under-prediction) costs this many times an over-prediction (C4)
+    "l2":            0.0,       # L2 weight decay on the hidden layers (E6)
+    "dropout2":      0.0,       # a second dropout after the last hidden layer (E6)
+    "batch_norm":    False,     # batch normalisation after each hidden layer (E5)
+    "lr_schedule":   False,     # "plateau": halve the learning rate when validation stops improving (F5)
+    "bias_tilt":     False,     # add each category's median miss on the validation rows to its predictions (G3)
+    "rebase_days":   90,        # auto / eaten re-basing: "today" = the newest this-many training days (search-only)
+    # "rule" (owner, 30 Nov: Rippling, Tessolve): no network. Each dish = its category's median eaten per head over
+    # the newest rebase_days days (per kind of day), + the dish's own usual gap when rule_dish_servings > 0 (rule_table).
+    "model":         "neural",
+    "rule_dish_servings": 0,    # rule: the dish's gap to its category from its last this-many servings; 0 = category only
     "val_split":     VAL_SPLIT,
     "test_size":     TEST_SIZE,
 }
@@ -107,6 +117,7 @@ PARAM_CHOICES = {
     "loss":        ("mse", "mae", "huber", "pseudo_huber"),
     "activation":  ("relu", "leaky_relu", "elu", "gelu", "tanh"),
     "target_mode": ("raw", "category_offset"),
+    "model":       ("neural", "rule"),
 }
 
 def validate_params(params, where):
@@ -127,22 +138,37 @@ def validate_params(params, where):
         raise ValueError(f"{where}: loss_delta={params['loss_delta']!r} — must be above 0 (kg).")
     if "seed" in params and not (isinstance(params["seed"], int) and params["seed"] >= 0):
         raise ValueError(f"{where}: seed={params['seed']!r} — must be a whole number, 0 or more.")
-    for k in ("mask_padding", "calibrate", "rebase", "mg_band", "co_menu"):
-        if k in params and not isinstance(params[k], bool):
-            raise ValueError(f"{where}: {k}={params[k]!r} — must be true or false.")
+    if "calendar" in params and params["calendar"] not in CALENDAR_COLS:
+        raise ValueError(f"{where}: calendar={params['calendar']!r} — must be false, \"month\", \"month_part\" or \"both\".")
+    if "shortage_weight" in params and not params["shortage_weight"] >= 1:
+        raise ValueError(f"{where}: shortage_weight={params['shortage_weight']!r} — must be 1 or more (1 = symmetric).")
+    if "l2" in params and not params["l2"] >= 0:
+        raise ValueError(f"{where}: l2={params['l2']!r} — must be 0 or more.")
+    if "rebase_days" in params and not (isinstance(params["rebase_days"], int) and params["rebase_days"] >= 14):
+        raise ValueError(f"{where}: rebase_days={params['rebase_days']!r} — must be a whole number of days, 14 or more.")
+    if "rule_dish_servings" in params and not (isinstance(params["rule_dish_servings"], int)
+                                               and not isinstance(params["rule_dish_servings"], bool)
+                                               and params["rule_dish_servings"] >= 0):
+        raise ValueError(f"{where}: rule_dish_servings={params['rule_dish_servings']!r} — must be a whole number, 0 or more.")
+    if params.get("model") == "rule" and params.get("rebase") != "eaten":
+        raise ValueError(f'{where}: model "rule" reads what was eaten — set rebase to "eaten" too.')
+    if "lr_schedule" in params and params["lr_schedule"] not in (False, "plateau"):
+        raise ValueError(f"{where}: lr_schedule={params['lr_schedule']!r} — must be false or \"plateau\".")
+    for k in ("mask_padding", "rebase", "mg_band", "co_menu", "batch_norm", "bias_tilt"):
+        if k in params and not isinstance(params[k], bool) and not (k == "rebase" and params[k] in ("auto", "eaten")):
+            raise ValueError(f"{where}: {k}={params[k]!r} — must be true or false"
+                             + (' or "auto" or "eaten".' if k == "rebase" else "."))
     for k in ("epochs", "batch", "item_emb_dim", "ensemble"):
         if k in params and not (isinstance(params[k], int) and params[k] > 0):
             raise ValueError(f"{where}: {k}={params[k]!r} — must be a whole number above 0.")
-    if "dense_units" in params and not (isinstance(params["dense_units"], list) and len(params["dense_units"]) == 2
+    if "dense_units" in params and not (isinstance(params["dense_units"], list) and 1 <= len(params["dense_units"]) <= 3
                                         and all(isinstance(u, int) and u > 0 for u in params["dense_units"])):
-        raise ValueError(f"{where}: dense_units={params['dense_units']!r} — must be two whole numbers, e.g. [64, 32].")
-    for k in ("dropout", "val_split", "test_size"):
+        raise ValueError(f"{where}: dense_units={params['dense_units']!r} — must be 1 to 3 whole numbers, e.g. [64, 32].")
+    for k in ("dropout", "dropout2", "val_split", "test_size"):
         if k in params and not (0 <= params[k] < 1):
             raise ValueError(f"{where}: {k}={params[k]!r} — must be between 0 and 1.")
     if "learning_rate" in params and not params["learning_rate"] > 0:
         raise ValueError(f"{where}: learning_rate={params['learning_rate']!r} — must be above 0.")
-    if params.get("train_from") and pd.isna(pd.to_datetime(params["train_from"], format="%Y-%m-%d", errors="coerce")):
-        raise ValueError(f"{where}: train_from={params['train_from']!r} — must be a date YYYY-MM-DD, or empty.")
 
 def get_params(ck):
     """DEFAULT_PARAMS overlaid with this client's entry in model_params.json (validated)."""
@@ -168,7 +194,13 @@ def data_sha(ck, dataset_path, params):
     """Fingerprint of what the model learns from: the dataset, plus the standards when rebase is on,
     so editing either marks the model out of date."""
     sha = file_sha(dataset_path)
-    return f"{sha}+{file_sha(standards_path(ck))}" if params.get("rebase") else sha
+    return f"{sha}+{file_sha(standards_path(ck))}" if params.get("rebase") is True else sha
+
+CALENDAR_COLS = {False: [], "month": ["month"], "month_part": ["month_part"], "both": ["month", "month_part"]}
+
+def month_part(day):
+    """Day of the month as early (1-10), mid (11-20) or late: the month_part input."""
+    return "early" if day <= 10 else "mid" if day <= 20 else "late"
 
 MG_BANDS = (60, 80, 120, 160)   # Clario's vendor ÷ client MG falls from ~0.93 (≤60) to ~0.84 (>160) across these
 
@@ -212,6 +244,76 @@ def rebase_to_standards(df, standards):
     factor = (today / then).where(lambda f: np.isfinite(f) & (f > 0), 1.0)
     df["ideal_pp"] = df["ideal_pp"] * factor
     return df
+
+AUTO_REBASE_DAYS = 90   # "today" = the newest 90 days of training data
+AUTO_REBASE_MIN_ROWS = 5   # fewer rows for a kind of day → that category's every-day median
+
+def auto_standards(df, days=AUTO_REBASE_DAYS):
+    """Today's standard portions from the data instead of the kitchen: the median cooked portion
+    (per_pax) of the newest `days` days of training data, per category and kind of day, plus an
+    every-day row per category. df must already be without the test-case days (prepare_dataset)."""
+    recent = df[df["date"] > df["date"].max() - pd.Timedelta(days=days)]
+    kind = recent["date"].map(recent.groupby("date")["category"].apply(day_kind))
+    cooked = pd.to_numeric(recent["per_pax"], errors="coerce")
+    by_kind = cooked.groupby([recent["category"], kind]).agg(["median", "size"])
+    by_kind = by_kind[by_kind["size"] >= AUTO_REBASE_MIN_ROWS]
+    rows = ([(c, k, m) for (c, k), m in by_kind["median"].items()]
+            + [(c, "", m) for c, m in cooked.groupby(recent["category"]).median().items()])
+    return pd.DataFrame(rows, columns=["category", "day", "grams"]).assign(grams=lambda t: t["grams"] * 1000)
+
+def standards_for(ck, df, params):
+    """The standards table rebase uses: computed from df when rebase is "auto" / "eaten", else the kitchen's file."""
+    return (auto_standards(df, days=int(params.get("rebase_days", AUTO_REBASE_DAYS)))
+            if params["rebase"] in ("auto", "eaten") else pd.read_csv(standards_path(ck)))
+
+def rule_table(df, days, servings):
+    """The simple rule's table (model "rule"): {"level": {(category, kind of day or ""): kg}, "gap": {(category, dish): kg}}.
+    level = the median eaten per head over the newest `days` days (auto_standards on ideal_pp). gap (servings > 0) = the
+    dish's usual distance from its category: the median, over its last `servings` servings, of its eaten minus its
+    category's median that month. A dish with fewer servings has no gap and gets the level."""
+    st = auto_standards(df.assign(per_pax=df["ideal_pp"]), days=days)
+    table = {"days": int(days), "level": {(c, d): g / 1000 for c, d, g in zip(st["category"], st["day"], st["grams"])},
+             "gap": {}}
+    # A kind of day with too few rows in the window (Rippling: ~4 biryani days in 30) gets the window's every-day level x
+    # its usual ratio to its category's month median over the last year (1 Dec: backtest 790 vs 764 of 1,753).
+    y = df[df["date"] > df["date"].max() - pd.Timedelta(days=365)]
+    y = y.assign(kind=y["date"].map(y.groupby("date")["category"].apply(day_kind)),
+                 r=y["ideal_pp"] / y.groupby(["category", y["date"].dt.to_period("M")])["ideal_pp"].transform("median"))
+    for (c, k), r in y.groupby(["category", "kind"])["r"]:
+        if (c, k) not in table["level"] and (c, "") in table["level"] and len(r) >= AUTO_REBASE_MIN_ROWS:
+            table["level"][(c, k)] = table["level"][(c, "")] * float(r.median())
+    if servings:
+        d = df.assign(gap=df["ideal_pp"] - df.groupby(["category", df["date"].dt.to_period("M")])["ideal_pp"]
+                      .transform("median")).sort_values("date", kind="stable")
+        last = d.groupby(["category", "menu_items"]).tail(servings).groupby(["category", "menu_items"])["gap"]
+        n, med = last.size(), last.median()
+        table["gap"] = {k: float(v) for k, v in med[n >= servings].items()}
+    return table
+
+def rule_pp(table, category, dish, kind=""):
+    """The rule's per-pax (kg) for one dish, or None when its category has no recent eaten data."""
+    level = table["level"].get((category, kind), table["level"].get((category, "")))
+    return None if level is None else level + table["gap"].get((category, dish), 0.0)
+
+def rebase_base(df, params):
+    """The rows re-basing reads: as they are, or with eaten (ideal_pp) as the cooked column when rebase is "eaten"
+    (Odessia, 26 Nov: beat cooked re-basing on the test days and the walk-forward)."""
+    return df.assign(per_pax=df["ideal_pp"]) if params["rebase"] == "eaten" else df
+
+STANDARD_MOVE_PCT = 10   # a learned standard that moved more than this since the last retrain is flagged
+
+def learned_standards(ck, dataset_path, logic):
+    """Auto re-basing's standards as the dataset gives them now, beside the ones the live model was
+    trained with (saved at training) and how far each moved, in %. A big move means the kitchen changed
+    a portion since the last retrain: retraining follows it."""
+    p = get_params(ck)
+    now = auto_standards(rebase_base(prepare_dataset(ck, dataset_path, logic), p), days=int(p["rebase_days"])).rename(
+        columns={"grams": "grams now"})
+    if os.path.exists(_ap(ck, "standards.csv")):
+        then = pd.read_csv(_ap(ck, "standards.csv"), keep_default_na=False)   # "" = every day
+        now = now.merge(then.rename(columns={"grams": "grams at last retrain"}), on=["category", "day"], how="outer")
+        now["change %"] = (now["grams now"] / now["grams at last retrain"] - 1) * 100
+    return now
 
 def stale_reasons(ck, dataset_path):
     """
@@ -257,6 +359,7 @@ EMB_DIMS = {
     "day_type":     2,
     "holiday_type": 2,
     "meal_day":     2,
+    "month":        4,      # 12 values (calendar setting); month_part (3) takes the default 2
 }
 
 
@@ -303,6 +406,9 @@ def _ap(ck, fn):
 
 def artifacts_exist(ck, encoder_columns):
     """True when every artifact file the app needs for this client is on disk."""
+    maps = ["item_to_subcat.pkl", "item_to_cat.pkl", "cat_to_subs.pkl"]
+    if os.path.exists(_ap(ck, "rule.pkl")):   # the simple rule: its table and the UI's lookup maps
+        return all(os.path.exists(_ap(ck, f)) for f in maps)
     expected = (
         ["per_pax_tf_model.keras"]
         + [f"{c}_encoder.pkl" for c in encoder_columns]
@@ -369,24 +475,19 @@ def load_offsets(ck):
     return _load_cached(f"{ck}:offsets", path,
                         lambda: joblib.load(path) if os.path.exists(path) else None)
 
+def load_tilt(ck):
+    # category → median validation miss, present only for a bias_tilt model (G3).
+    path = _ap(ck, "bias_tilt.pkl")
+    return _load_cached(f"{ck}:tilt", path, lambda: joblib.load(path) if os.path.exists(path) else None)
+
+def load_rule(ck):
+    # The simple rule's table (rule_table), present only when the client's model is "rule".
+    path = _ap(ck, "rule.pkl")
+    return _load_cached(f"{ck}:rule", path, lambda: joblib.load(path) if os.path.exists(path) else None)
+
 def category_offset(offsets, category):
     """Training-row mean for this category, or the overall mean if unseen."""
     return offsets.get(token(category), offsets["__all__"])
-
-def load_calibration(ck):
-    # category → kg added to every prediction, present only for a model trained with calibrate.
-    path = _ap(ck, "calibration.pkl")
-    return _load_cached(f"{ck}:calibration", path,
-                        lambda: joblib.load(path) if os.path.exists(path) else None)
-
-CALIBRATION_SHRINK = 10   # rows: a category seen n times moves n/(n+10) of its median miss
-
-def category_calibration(residuals, categories, shrink=CALIBRATION_SHRINK):
-    """Median miss (eaten − predicted, kg) per category, shrunk toward 0 by n/(n+shrink)
-    so a category with only a few validation rows barely moves."""
-    g = pd.Series(np.asarray(residuals, dtype=float)).groupby(np.asarray(categories))
-    med, n = g.median(), g.size()
-    return {k: float(med[k] * n[k] / (n[k] + shrink)) for k in med.index}
 
 
 # ── Safe label encoding ───────────────────────────────────────────────────────
@@ -533,6 +634,8 @@ def prepare_dataset(ck, path, logic):
 
     # Derive weekday from date (not stored in most datasets).
     df["weekday"] = df["date"].dt.day_name().map(norm)
+    df["month"] = df["date"].dt.month_name().map(norm)          # calendar inputs (used only when set)
+    df["month_part"] = df["date"].dt.day.map(month_part)
     if "client_mg" in df.columns:   # the headcount input, used only when the mg_band setting is on
         df["mg_band"] = df["client_mg"].map(lambda m: mg_band(m, getattr(logic, "mg_bands", MG_BANDS)))
 
@@ -666,6 +769,19 @@ def pseudo_huber(delta):
     return loss
 
 
+def shortage_weighted(kind, delta, weight):
+    """The `kind` loss with a shortage (prediction below the actual) weighted `weight` times an over (TUNING_GUIDE C4)."""
+    ops = tf.keras.ops
+    def loss(y_true, y_pred):
+        e = y_true - y_pred                                # > 0: predicted too little
+        a = ops.abs(e)
+        base = {"mse": e * e, "mae": a,
+                "huber": ops.where(a <= delta, 0.5 * e * e, delta * (a - 0.5 * delta)),
+                "pseudo_huber": delta ** 2 * (ops.sqrt(1 + (e / delta) ** 2) - 1)}[kind]
+        return ops.mean(base * ops.cast(ops.where(e > 0, weight, 1.0), e.dtype), axis=-1)
+    return loss
+
+
 def build_model(encoders, feature_cols, params):
     """
     Build and compile the Keras model for one client's feature schema + params.
@@ -684,9 +800,10 @@ def build_model(encoders, feature_cols, params):
                      Dim per column is set by EMB_DIMS above.
 
     All streams are concatenated → Dense(dense_units[0], activation) → Dropout(dropout)
-    → Dense(dense_units[1], activation) → Dense(1).
+    → Dense(dense_units[1], activation) → Dense(1). dense_units may have 1-3 layers; l2, batch_norm,
+    dropout2 and shortage_weight are search-only options that change nothing when off.
     Head size, dropout, item_emb_dim and learning rate come from params
-    (per client — see model_params.json / scripts/search.py), as do
+    (per client — see model_params.json / scripts/site_search.py), as do
     activation, optimizer and loss.
     """
     vocab_size = len(encoders["menu_items"].classes_)
@@ -721,12 +838,18 @@ def build_model(encoders, feature_cols, params):
             )
         )
 
-    # MLP head
-    units = params["dense_units"]
+    # MLP head: 1-3 hidden layers, dropout after the first. The search-only options (l2, batch_norm,
+    # dropout2) add nothing when off, so the default head is layer for layer the one trained before.
+    reg = tf.keras.regularizers.l2(float(params["l2"])) if params["l2"] else None
     x   = tf.keras.layers.Concatenate()(embeddings)
-    x   = tf.keras.layers.Dense(int(units[0]), activation=params["activation"])(x)
-    x   = tf.keras.layers.Dropout(float(params["dropout"]))(x)
-    x   = tf.keras.layers.Dense(int(units[1]), activation=params["activation"])(x)
+    for i, u in enumerate(params["dense_units"]):
+        x = tf.keras.layers.Dense(int(u), activation=params["activation"], kernel_regularizer=reg)(x)
+        if params["batch_norm"]:
+            x = tf.keras.layers.BatchNormalization()(x)
+        if i == 0:
+            x = tf.keras.layers.Dropout(float(params["dropout"]))(x)
+    if params["dropout2"]:
+        x = tf.keras.layers.Dropout(float(params["dropout2"]))(x)
     out = tf.keras.layers.Dense(1, activation="linear")(x)
 
     model = tf.keras.Model(inputs=inputs, outputs=out)
@@ -742,9 +865,11 @@ def build_model(encoders, feature_cols, params):
         "huber": tf.keras.losses.Huber(delta=float(params["loss_delta"])),
         "pseudo_huber": pseudo_huber(float(params["loss_delta"])),
     }
+    weight = float(params["shortage_weight"])
     model.compile(
         optimizer=optimizers[params["optimizer"]](learning_rate=float(params["learning_rate"])),
-        loss=losses[params["loss"]],
+        loss=(losses[params["loss"]] if weight == 1.0
+              else shortage_weighted(params["loss"], float(params["loss_delta"]), weight)),
         # reported only (training follows the loss): the real error per epoch for the learning
         # curve, since the square root of a Huber-type loss is not an RMSE
         metrics=[tf.keras.metrics.RootMeanSquaredError(name="rmse")],
@@ -757,10 +882,6 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
     seed = int(params["seed"])
     np.random.seed(seed); tf.random.set_seed(seed); random.seed(seed)
     df = prepare_dataset(ck, path, logic)
-    if params["rebase"]:
-        df = rebase_to_standards(df, pd.read_csv(standards_path(ck)))
-    if params["train_from"]:
-        df = df[df["date"] >= params["train_from"]].reset_index(drop=True)
 
     # ── Build item lookup maps ────────────────────────────────────────────────
     # These dicts map item name → sub-category / category. They are saved as
@@ -771,8 +892,19 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
     joblib.dump(item_to_subcat, _ap(ck, "item_to_subcat.pkl"))
     joblib.dump(item_to_cat,    _ap(ck, "item_to_cat.pkl"))
     joblib.dump(build_cat_to_subs(item_to_cat, item_to_subcat), _ap(ck, "cat_to_subs.pkl"))
+    if params["model"] == "rule":
+        return train_rule(ck, path, df, params, logic, note)
+    if os.path.exists(_ap(ck, "rule.pkl")):   # back to the network: the rule's table would win in predict()
+        os.remove(_ap(ck, "rule.pkl"))
 
-    columns = list(logic.encoder_columns) + (["mg_band"] if params["mg_band"] else [])
+    if params["rebase"]:
+        df = rebase_base(df, params)
+        standards = standards_for(ck, df, params)
+        standards.to_csv(_ap(ck, "standards.csv"), index=False)   # what this model was re-based to
+        df = rebase_to_standards(df, standards)
+
+    columns = (list(logic.encoder_columns) + (["mg_band"] if params["mg_band"] else [])
+               + CALENDAR_COLS[params["calendar"]])
     encoders = fit_encoders(df, columns)
     for col, le in encoders.items():
         joblib.dump(le, _ap(ck, f"{col}_encoder.pkl"))
@@ -820,6 +952,8 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
         model = build_model(encoders, feature_cols, params)
         callbacks = [tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=patience,
                                                       restore_best_weights=True)]
+        if params["lr_schedule"] == "plateau":
+            callbacks.append(tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=1e-5))
         fit = model.fit(X_train, y_train - base_train, epochs=int(params["epochs"]), callbacks=callbacks,
                         batch_size=int(params["batch"]),
                         validation_split=float(params["val_split"]), verbose=verbose)
@@ -827,18 +961,19 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
         models.append(model)
     averaged = lambda Xs: np.mean([m.predict(Xs, verbose=0).flatten() for m in models], axis=0)
 
-    # ── Calibration on the validation rows (Keras holds out the LAST val_split of the
-    # training rows, the newest days) — a stale one is removed, like the offsets ─────────
-    calib_path, calibration = _ap(ck, "calibration.pkl"), {}
-    if params["calibrate"]:
-        val_idx = train_idx[int(len(train_idx) * (1 - float(params["val_split"]))):]
-        val_pred = averaged([a[val_idx] for a in X]) + base[val_idx]
-        calibration = category_calibration(y[val_idx] - val_pred, df["category"].iloc[val_idx])
-        joblib.dump(calibration, calib_path)
-    elif os.path.exists(calib_path):
-        os.remove(calib_path)
-    preds = (averaged(X_test) + base_test
-             + df["category"].iloc[test_idx].map(calibration).fillna(0.0).to_numpy(dtype=float))
+    preds = averaged(X_test) + base_test
+    # bias_tilt (G3): each category's median miss on the validation rows (Keras takes them from the end of the
+    # training rows: the newest days) is added to its predictions, here and in predict().
+    tilt_path = _ap(ck, "bias_tilt.pkl")
+    if params["bias_tilt"]:
+        split_at = int(len(y_train) * (1 - float(params["val_split"])))
+        miss = y_train[split_at:] - (averaged([arr[split_at:] for arr in X_train]) + base_train[split_at:])
+        cats = df["category"].to_numpy()[train_idx][split_at:]
+        tilt = {c: float(np.median(miss[cats == c])) for c in np.unique(cats)}
+        joblib.dump(tilt, tilt_path)
+        preds = preds + np.array([tilt.get(c, 0.0) for c in df["category"].to_numpy()[test_idx]])
+    elif os.path.exists(tilt_path):
+        os.remove(tilt_path)
     rmse  = float(np.sqrt(mean_squared_error(y_test, preds)))
     for i, m in enumerate(models, 1):
         m.save(_ap(ck, model_file(i)))
@@ -864,6 +999,31 @@ def train_model(ck, path, logic, verbose=0, params=None, note=""):
     joblib.dump(history, _ap(ck, "fit_history.pkl"))
     log_training(ck, path, df, train_idx, test_idx, params, rmse, note)
     return model, rmse
+
+
+def train_rule(ck, path, df, params, logic, note=""):
+    """model "rule": save rule_table from every training row (the newest days matter most), log the RMSE of a
+    table built without the internal test days on them, and remove the network files it replaces."""
+    days, servings = int(params["rebase_days"]), int(params["rule_dish_servings"])
+    train_idx, test_idx = split_train_test(df, float(params["test_size"]))
+    held = rule_table(df.iloc[train_idx], days, servings)
+    test = df.iloc[test_idx]
+    kind = (test["date"].map(test.groupby("date")["category"].apply(day_kind))   # as predict() reads it
+            if getattr(logic, "meal_day_from_menu", False) else pd.Series("", index=test.index))
+    pred = pd.to_numeric(pd.Series([rule_pp(held, c, d, k) for c, d, k in
+                                     zip(test["category"], test["menu_items"], kind)], index=test.index, dtype=object))
+    ok = pred.notna()
+    rmse = float(np.sqrt(mean_squared_error(test.loc[ok, "ideal_pp"], pred[ok]))) if ok.any() else float("nan")
+    table = rule_table(df, days, servings)
+    joblib.dump(table, _ap(ck, "rule.pkl"))
+    pd.DataFrame([(c, d, g * 1000) for (c, d), g in table["level"].items()],   # learned_standards compares with it
+                 columns=["category", "day", "grams"]).to_csv(_ap(ck, "standards.csv"), index=False)
+    stale = tuple(f"{ck}_{x}" for x in ("cat_offsets.pkl", "bias_tilt.pkl", "fit_history.pkl", "features.pkl"))
+    for f in os.listdir(ARTIFACT_DIR):   # network files left from before would only mislead
+        if f.startswith(f"{ck}_per_pax_tf_model") or f in stale or (f.startswith(f"{ck}_") and f.endswith("_encoder.pkl")):
+            os.remove(os.path.join(ARTIFACT_DIR, f))
+    log_training(ck, path, df, train_idx, test_idx, params, rmse, note)
+    return None, rmse
 
 
 def log_training(ck, path, df, train_idx, test_idx, params, rmse, note=""):
@@ -947,6 +1107,17 @@ class PredResult:
 
 def predict(ck, item, menu, mg, subcat, cat, weekday, logic,
             day_type=None, holiday_type=None, meal_day=None, service_date=None):
+    rule = load_rule(ck)
+    if rule is not None:   # the simple rule: the category's recent eaten level (+ the dish's own gap)
+        dish = token(logic.canonicalize_dish(item or ""))
+        cat = getattr(logic, "dish_category_map", {}).get(dish, (cat, subcat))[0]
+        cat = token(logic.canonicalize_category(cat))
+        kind = token(meal_day) if getattr(logic, "meal_day_from_menu", False) and meal_day else ""
+        pp = rule_pp(rule, cat, dish, kind)
+        if pp is None:
+            return PredResult(err=f"No eaten data for '{cat}' in the newest {rule['days']} days.")
+        pp = round005(pp)
+        return PredResult(pp=pp, tq=pp * mg)
     models         = load_models(ck)
     item_enc       = load_enc(ck, "menu_items")
     item_to_subcat = load_map(ck, "item_to_subcat")
@@ -969,7 +1140,8 @@ def predict(ck, item, menu, mg, subcat, cat, weekday, logic,
     # ── Item lookup with sub-category fallback ────────────────────────────────
     # If the user enters an item the model has never seen, we look for another
     # item from the same sub-category as a stand-in. This handles new dishes
-    # added to the menu after the model was trained.
+    # added to the menu after the model was trained. (1 Dec: the average over every
+    # known dish of the sub-category was tried and did not plan better: not kept.)
     is_fallback   = False
     fallback_item = None
     if item_token not in known_items:
@@ -1004,6 +1176,8 @@ def predict(ck, item, menu, mg, subcat, cat, weekday, logic,
         "holiday_type":  logic.canonicalize_holiday_type(holiday_type or "not applicable"),
         "meal_day":      logic.canonicalize_meal_day(meal_day or "veg"),
         "mg_band":       mg_band(mg, getattr(logic, "mg_bands", MG_BANDS)),
+        "month":         norm(pd.Timestamp(service_date or "today").month_name()),
+        "month_part":    month_part(pd.Timestamp(service_date or "today").day),
     }
 
     # Load all encoders before the loop — one cache lookup per column, not one per iteration.
@@ -1019,9 +1193,9 @@ def predict(ck, item, menu, mg, subcat, cat, weekday, logic,
     offsets = load_offsets(ck)
     if offsets is not None:      # category_offset model: add the category mean back
         raw += category_offset(offsets, feature_values["category"])
-    calibration = load_calibration(ck)
-    if calibration:              # calibrate: the category's typical miss on the newest days
-        raw += calibration.get(token(feature_values["category"]), 0.0)
+    tilt = load_tilt(ck)
+    if tilt:                     # bias_tilt model: the category's median miss on the newest training days
+        raw += tilt.get(feature_values["category"], 0.0)
     pp  = round005(raw)          # 5 g grid; internal test-set metrics still use the raw output
     tq  = pp * mg                # total quantity = per-pax × meal group count
     return PredResult(pp=pp, tq=tq, fb=is_fallback, fi=fallback_item)

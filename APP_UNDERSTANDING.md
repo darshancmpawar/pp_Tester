@@ -95,6 +95,10 @@ Operational math layer:
 - Special day enabled
 - Vendor MG method: `tekion_2group`
 - Separate non-veg MG track
+- On non-veg days the veg dishes are planned for the whole headcount, as Clario (`split_veg_mg = False` since 26 Nov:
+  the owner's data logs veg dishes for veg + non-veg)
+- Kind of day from the menu (30 Nov, as Clario): veg / non veg biryani / non veg curry, from the non-veg dropdown
+  (`meal_day_from_menu`)
 
 ## Clario
 - Embedding model
@@ -113,12 +117,14 @@ Operational math layer:
 - Fixed PP map enabled
 
 ## Rippling
-- Embedding model
+- **Simple rule, no network** (30 Nov): each dish = its category's median eaten per head over the newest 30 days, by kind of day (from the menu); the day-type / holiday inputs do nothing under it
 - Vendor plan enabled
 - Aggressive plan enabled
 - Special day enabled
 - Vendor MG method: `3group`
-- Uses display categories for North/South Veg dry
+- North / South Veg Dry: two categories (owner, 30 Nov: the side depends on the dish; data split by dish name). First box North, second South
+- Non-veg box on every day (owner, 30 Nov), plus an optional second non-veg box; one shared headcount
+- Optional second boxes: Flavour Rice 2, Veg Curry 2, Dal 2 (1 Dec: the menu's shape changes; a second dish gets its category's level)
 
 ## Stripe
 - Embedding model
@@ -129,7 +135,8 @@ Operational math layer:
 - Vendor MG method: `day_based`
 
 ## Tessolve
-- Embedding model
+- **Simple rule, no network** (30 Nov): the category's median eaten per head over the newest 60 days + each dish's own gap from its last 3 servings
+- Two rice boxes: White Rice and Healthy Rice (boiled / red rice)
 - Client plan only
 - Vendor/aggressive/special day disabled
 
@@ -160,7 +167,13 @@ This avoids tuple-shape mismatches and simplifies downstream logic.
 
 ## Model Architecture
 
-The prediction model is a dynamic, multi-input embedding regressor:
+Two model types, per client (`model` in `model_params.json`):
+- **`"rule"`** (Rippling, Tessolve): no network. `ml_core.rule_table` saves each category's median eaten per head over the
+  newest `rebase_days` days (per kind of day) and, with `rule_dish_servings` > 0, each dish's usual gap to its category from its
+  last servings; `predict` looks the dish up (a new dish gets its category's level). The Model Test page has no learning curve.
+- **`"neural"`** (default; Clario, Odessia, Tekion): below.
+
+The network is a dynamic, multi-input embedding regressor:
 
 Inputs:
 - target item id (`menu_items`)
@@ -195,6 +208,7 @@ Artifacts are client-prefixed and stored in artifact directory:
 - `<client>_item_to_subcat.pkl`
 - `<client>_item_to_cat.pkl`
 - `<client>_cat_to_subs.pkl`
+- a rule client instead of the model and encoders: `<client>_rule.pkl` (+ `<client>_standards.csv`, its category levels)
 
 This enables isolated lifecycle per client.
 
@@ -243,6 +257,8 @@ Before training:
 
 ## Current UI Behavior Notes
 
+- Dish boxes (veg and non-veg) are searchable lists of the category's known dishes; a new dish can be typed (1 Dec).
+
 - Special Day button is independent from Predict button.
 - Non-veg behavior supports:
   - toggle clients
@@ -258,7 +274,8 @@ Typical dataset columns:
 - `menu_items`
 - `sub_category`
 - `category`
-- `ideal_pp`
+- `ideal_pp`: what was eaten per client person, (cooked − leftover) ÷ client MG. The model's target, and with
+  `rebase: "eaten"` the only quantity training reads (owner's rule, 26 Nov). `per_pax` (cooked) is for reports only.
 
 Optional by client:
 - `day_type`
@@ -279,13 +296,15 @@ Every operational constant is documented beside its definition. Index:
 | Portion safety margin (kg/head) | `client_logic.py` | `default_bump`, `biryani_bump` |
 | How far vendor headcount is trimmed | `client_logic.py` | `adjust_vendor_mg`, `adjust_nonveg_vendor_mg` |
 | Minimum vendor MG vs client MG | `client_logic.py` | `vendor_floor_ratio` |
+| Veg dishes on non-veg days: for the veg eaters only (Tekion) or everyone (Clario) | `client_logic.py` | `split_veg_mg` |
 | Aggressive-plan extra food | `client_logic.py` | `aggressive_bump` |
 | Holiday attendance drops | `client_logic.py` | `_REDUCTION`, `DEFAULT_REDUCTION_PCT` |
 | Stripe weekday MG drops | `client_logic.py` | `day_reductions` |
 | Fixed salad portion | `client_logic.py` | `salad_per_pax` |
 | Contracted billing portions | `client_logic.py` | `fixed_pp_map` |
-| Per-client epochs, batch, learning rate, head size, dropout, calibrate, rebase | `model_params.json` (chosen with `scripts/search.py`) | per client key |
-| Kitchen standard portions (used when `rebase` is on) | `data/<client>_standard_portions.csv` | category, weekday, grams |
+| Per-client epochs, batch, learning rate, head size, dropout, rebase, calendar | `model_params.json` (chosen with `scripts/site_search.py`) | per client key |
+| Network or simple rule; the rule's window and dish gap | `model_params.json` | `model`, `rebase_days`, `rule_dish_servings` |
+| Re-basing: **`"eaten"` is the rule for every client (owner, 26 Nov)**. Today's standard portions and each month's level come from what was eaten (`ideal_pp`, the newest 90 training days). `"auto"` reads cooked `per_pax` instead; `true` reads the kitchen's file | `model_params.json`; the kitchen's file `data/<client>_standard_portions.csv` (category, day, grams) is used only with `true` | `rebase` |
 | Shared embedding widths / context length | `ml_core.py` | `EMB_DIMS`, `CTX_LEN`, `DEFAULT_PARAMS` |
 | Output rounding grids (5 heads; 5 g) | `planner.py`, `ml_core.py` | `round_to_nearest_5`, `round005` |
 | Concurrent prediction limit | `concurrency.py` | `MAX_CONCURRENT_PREDICTS` |

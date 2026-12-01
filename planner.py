@@ -147,9 +147,10 @@ def _3group_vendor_mg(results, nonveg_cat, logic):
     """
     Odessia / Rippling 3-group formula:
       MG = (avg nonveg MG + avg star MG + avg rest MG) / 3  then tier-adjusted
+    Only groups with dishes count: a day without non-veg is (star + rest) / 2, not / 3 with a 0 (26 Nov).
     """
-    nonveg_rows, star_rows, rest_rows = classify_rows(results, nonveg_cat, logic.star_categories)
-    raw_mg = (avg_vendor_mg(nonveg_rows) + avg_vendor_mg(star_rows) + avg_vendor_mg(rest_rows)) / 3
+    groups = [g for g in classify_rows(results, nonveg_cat, logic.star_categories) if g]
+    raw_mg = sum(avg_vendor_mg(g) for g in groups) / len(groups) if groups else 0
     return max(logic.adjust_vendor_mg(raw_mg), 0)
 
 
@@ -206,7 +207,8 @@ def vendor_plan(df, results, client_mg, is_nonveg_day, nonveg_cat, logic, weekda
         # Return the net veg-only allocation (veg_mg − nonveg_mg) so the chip label
         # matches the client plan convention ("Veg MG" = headcount for pure-veg eaters).
         # Ordered qty for veg rows still uses the full veg_mg internally (above).
-        return plan, max(0, veg_mg - nonveg_mg), nonveg_mg
+        # split_veg_mg: veg_mg already counts the veg eaters only.
+        return plan, (veg_mg if logic.split_veg_mg else max(0, veg_mg - nonveg_mg)), nonveg_mg
 
     elif method == "3group":
         final_mg = _3group_vendor_mg(results, nonveg_cat, logic)
@@ -298,8 +300,9 @@ def aggressive_plan(vendor_df, results, final_veg_mg, avg_nonveg_mg,
         adj_combined_mg  = max(0, final_veg_mg - veg_overshoot)
         adj_nonveg_mg    = max(0, avg_nonveg_mg - nonveg_overshoot)
     else:
-        # Single blended MG across all three groups.
-        blended_amg     = (_mean_amg(nonveg_agg) + _mean_amg(star_agg) + _mean_amg(rest_agg)) / 3
+        # Single blended MG across the groups that have dishes (as _3group_vendor_mg).
+        groups          = [g for g in (nonveg_agg, star_agg, rest_agg) if not g.empty]
+        blended_amg     = sum(_mean_amg(g) for g in groups) / len(groups) if groups else 0
         overshoot       = blended_amg - final_veg_mg
         adj_combined_mg = max(0, final_veg_mg - overshoot)
         adj_nonveg_mg   = 0
@@ -307,15 +310,22 @@ def aggressive_plan(vendor_df, results, final_veg_mg, avg_nonveg_mg,
     # Round both to nearest 5; ensure non-veg MG never exceeds combined MG.
     adj_combined_mg = round_to_nearest_5(adj_combined_mg)
     adj_nonveg_mg   = round_to_nearest_5(adj_nonveg_mg)
-    if adj_nonveg_mg > adj_combined_mg:
-        adj_nonveg_mg = adj_combined_mg
-    adj_veg_mg = adj_combined_mg - adj_nonveg_mg
+    if method_groups == 2 and logic.split_veg_mg:
+        # Veg dishes are for the veg eaters only: the figure above is the veg MG, not everyone.
+        adj_veg_mg = veg_rows_mg = adj_combined_mg
+        adj_combined_mg = adj_veg_mg + adj_nonveg_mg
+    else:
+        if adj_nonveg_mg > adj_combined_mg:
+            adj_nonveg_mg = adj_combined_mg
+        adj_veg_mg = adj_combined_mg - adj_nonveg_mg
+        veg_rows_mg = adj_combined_mg
 
     # Re-derive Vendor PP from the bumped ordered qty and the adjusted MG.
     def _recalc_vendor_pp(row):
         category = norm(row["Category"])
-        mg_for_row = adj_nonveg_mg if (is_nonveg_day and nonveg_cat and category == norm(nonveg_cat)) \
-                     else adj_combined_mg
+        # 3-group / day-based: one headcount for everyone, so the non-veg row uses it too (it showed PP 0).
+        mg_for_row = adj_nonveg_mg if (method_groups == 2 and is_nonveg_day and nonveg_cat
+                                       and category == norm(nonveg_cat)) else veg_rows_mg
         return round_to_005(_safe_div(row["Ordered Qty"], mg_for_row))
 
     plan["Vendor PP"] = plan.apply(_recalc_vendor_pp, axis=1)

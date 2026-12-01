@@ -14,15 +14,83 @@
     ],
     "dropout": 0.1,
     "mask_padding": true,
-    "calibrate": false,
-    "rebase": true,
+    "rebase": "eaten",
     "ensemble": 5,
     "mg_band": true,
     "co_menu": false,
     "target_mode": "category_offset",
     "val_split": 0.1,
     "test_size": 0.05,
-    "_chosen_at": "2026-11-20",
-    "_why": "settings from 2026-11-06 (pseudo_huber 5 g, 64/32, dropout 0.1, emb 8, masking) + calibrate (2026-11-11) + rebase to the kitchen's standard portions, monthly (2026-11-11): in the 3-seed test, within 5 g Test 1+2 123.7 vs 103.0 of 171 and sealed Test 3 57.0 vs 46.0 of 84, shortages roughly halved, kitchen cost ~18% lower; + ensemble 3 (2026-11-12): two averaged models vs 6 single ones, Test 1+2 within 5 g 128.5 vs 123.5, within ±10% 139.0 vs 135.8, kitchen cost ~6% lower; + meal day from the menu (veg / non-veg biryani / gravy / dry, ClarioLogic.meal_day_from_menu) and provisional biryani-day standard portions (2026-11-12): single models, 3 seeds, Test 1+2 within 5 g 139.0 vs 123.7, October walk-forward 102.3 vs 90.3 of 135. Co-menu category layer (with and without dish names, widths 2/4/8) tested the same day: none beat this. Ensemble 3 -> 5 (2026-11-17): 10 fresh seed groups, 5 vs 3 averaged models: within 5 g tied (Test 1+2 137.7 vs 137.5, October 99.5 vs 99.7), within +-10% 152.3 vs 150.6 and October 115.6 vs 114.2, kg cost (shortage x1.5) about 2% lower in both periods; below the bar fixed before the test (+4 within 5 g, 3% cost), chosen by the user for the steadier, cheaper average. Internal test 0.2 -> 0.05 (2026-11-19): 2,146 -> 2,553 rows trained on; 5 models, 3 seeds: Test 1+2 within 5 g 141.0 vs 139.0, within +-10% 155.3 vs 151.0, kg cost -5.6%, October walk-forward 104.0 vs 99.7, Test 3 61.3 vs 63.3; below the +4 bar fixed before the test, chosen by the user. The internal test is now ~5% of days, so its RMSE is noisier and not comparable with earlier runs. Cleaned dataset (2026-11-20: qty = per_pax x vendor MG, ideal pp = (qty - wastage) / client MG; test days corrected the same way) and a full search on it (34 single changes screened with 1 model, 6 confirmed with 5 models + October walk-forward, winners combined): co_menu off, calibrate off, mg_band on (mask_padding has no effect with the co-menu off). 5 models, 3 seeds: Test 1+2 within 5 g 114.7 vs 93.0 of 171, within +-10% 126.0 vs 105.0, kg cost -29%, October 88.3 vs 74.7 of 135, sealed Test 3 50.0 vs 43.3 of 84. 2026-11-23: 24 Jun 2026 dropped from the data (vendor MG 35 for client MG 160); 5 models, 3 seeds: all 30 test days within 5 g 164.7 -> 171.0 of 255, October 88.3 -> 89.3. Training on recent days only (train_from Jul 2025 / Oct 2025 / Jan 2026) tested for the biryani-day drift: none kept (best: Jan 2026, +5.7 within 5 g on Test 1+2 but kitchen cost +8% and October lower)."
+    "_chosen_at": "2026-11-26",
+    "_why": "settings from 2026-11-06 (pseudo_huber 5 g, 64/32, dropout 0.1, emb 8, masking) + calibrate (2026-11-11) + rebase to the kitchen's standard portions, monthly (2026-11-11): in the 3-seed test, within 5 g Test 1+2 123.7 vs 103.0 of 171 and sealed Test 3 57.0 vs 46.0 of 84, shortages roughly halved, kitchen cost ~18% lower; + ensemble 3 (2026-11-12): two averaged models vs 6 single ones, Test 1+2 within 5 g 128.5 vs 123.5, within ±10% 139.0 vs 135.8, kitchen cost ~6% lower; + meal day from the menu (veg / non-veg biryani / gravy / dry, ClarioLogic.meal_day_from_menu) and provisional biryani-day standard portions (2026-11-12): single models, 3 seeds, Test 1+2 within 5 g 139.0 vs 123.7, October walk-forward 102.3 vs 90.3 of 135. Co-menu category layer (with and without dish names, widths 2/4/8) tested the same day: none beat this. Ensemble 3 -> 5 (2026-11-17): 10 fresh seed groups, 5 vs 3 averaged models: within 5 g tied (Test 1+2 137.7 vs 137.5, October 99.5 vs 99.7), within +-10% 152.3 vs 150.6 and October 115.6 vs 114.2, kg cost (shortage x1.5) about 2% lower in both periods; below the bar fixed before the test (+4 within 5 g, 3% cost), chosen by the user for the steadier, cheaper average. Internal test 0.2 -> 0.05 (2026-11-19): 2,146 -> 2,553 rows trained on; 5 models, 3 seeds: Test 1+2 within 5 g 141.0 vs 139.0, within +-10% 155.3 vs 151.0, kg cost -5.6%, October walk-forward 104.0 vs 99.7, Test 3 61.3 vs 63.3; below the +4 bar fixed before the test, chosen by the user. The internal test is now ~5% of days, so its RMSE is noisier and not comparable with earlier runs. Cleaned dataset (2026-11-20: qty = per_pax x vendor MG, ideal pp = (qty - wastage) / client MG; test days corrected the same way) and a full search on it (34 single changes screened with 1 model, 6 confirmed with 5 models + October walk-forward, winners combined): co_menu off, calibrate off, mg_band on (mask_padding has no effect with the co-menu off). 5 models, 3 seeds: Test 1+2 within 5 g 114.7 vs 93.0 of 171, within +-10% 126.0 vs 105.0, kg cost -29%, October 88.3 vs 74.7 of 135, sealed Test 3 50.0 vs 43.3 of 84. 2026-11-23: 24 Jun 2026 dropped from the data (vendor MG 35 for client MG 160); 5 models, 3 seeds: all 30 test days within 5 g 164.7 -> 171.0 of 255, October 88.3 -> 89.3. Training on recent days only (train_from Jul 2025 / Oct 2025 / Jan 2026) tested for the biryani-day drift: none kept (best: Jan 2026, +5.7 within 5 g on Test 1+2 but kitchen cost +8% and October lower). | 2026-11-24: rebase 'auto' instead of the kitchen's file (owner's choice: no dependence on the kitchen). As good, not better: Test 1+2 117.7 vs 119.0/171 within 5 g, cost 6-8% lower, October 88.3 vs 89.3; sealed Test 3 51.0 vs 52.0, +-10% 52 vs 57. Monthly backtest Mar-Aug 2026 (1 model x 3 seeds): 327.3 vs the file's 332.3/875, no re-basing 256.3. data/clario_standard_portions.csv is kept as the kitchen's record and is no longer read. | 26 Nov (owner overruled the walk-forward): rebase 'eaten'. pp-only finish-up search from the live setup (5 models x 3 seeds): Test 1+2 130.0 vs 117.7/171 within 5 g, +-10% 132.0 vs 126.0, biryani days 47.3 vs 37.7/65; Mar-Aug 2026 backtest 441.7 vs 327.3/875 (better in all 6 months); October walk-forward 86.3 vs 88.3/135 (-2, the rule's no), sealed Test 3 50.3 vs 51.0/84 (+-10% 55.7 vs 52.0). Nothing else passed: calendar, day/holiday type, kind of day, kitchen's file, co-menu, mask, raw, mse, test_size, dropout, lr, widths, batch, optimiser, delta, 3/7 models."
+  },
+  "tekion": {
+    "epochs": 100,
+    "batch": 32,
+    "learning_rate": 0.003,
+    "optimizer": "adam",
+    "loss": "pseudo_huber",
+    "loss_delta": 0.005,
+    "activation": "relu",
+    "item_emb_dim": 8,
+    "dense_units": [
+      64,
+      32
+    ],
+    "dropout": 0.1,
+    "mask_padding": true,
+    "rebase": "eaten",
+    "ensemble": 5,
+    "mg_band": true,
+    "co_menu": false,
+    "target_mode": "category_offset",
+    "val_split": 0.1,
+    "test_size": 0.05,
+    "_chosen_at": "2026-11-30",
+    "_why": "Corrected data (6,588 rows, Apr 2023 - Aug 2026: 7 days of rotated category labels, 7 biryanis logged as curry, 32 spellings fixed; 15 May 2025 and one duplicate row removed; see the corrections sheet). Search, rule fixed before it ran: 33 single changes screened with 1 model x 3 seeds on Test 1-3 (the 30 days to 31 Jul 2026, 258 dishes), 6 confirmed with 5 models x 3 seeds plus a walk-forward on Test 3, winners combined -> Clario's settings (rebase off: Tekion has no standard portions; MG bands 300/600/900). Against the defaults with 5 models: Test 1-3 within 5 g 135.0 vs 89.7 of 258, within +-10% 112.7 vs 68.7, kitchen cost 22-38% lower; unseen August 2026 (opened once, at the end) 74.7 vs 61.3 of 165 (the defaults with 1 model, as the app had them: 58.7). The gain is on veg days (August 43.3 vs 25.0 of 54); non-veg days are not better (31.3 vs 36.3 of 111). The kitchen's own cooked amount: 87 of 165 in August. calibrate and train_from 2025-01-01 not kept (internal RMSE up; walk-forward lower) and removed from the code. | 2026-11-24: rebase 'auto' (today's standard = median cooked per person of the newest 90 training days, per category and kind of day; no kitchen file). Rule fixed before: keeps on Test 1-3 (RMSE not used) + Test 3 walk-forward not lower; 5 models x 3 seeds: 148.7 vs 135.0/258 within 5 g, +-10% 126.7 vs 112.7, cost 5% lower, walk-forward 63.0 vs 58.0 (+-10% 59.0 vs 52.0); August 81.3 vs 74.7/165. Gain on veg days only (August 51.0 vs 43.3 of 54). | 30 Nov: the owner's new data (veg dishes for the whole headcount) + the owner's rule (everything eaten): rebase 'eaten'. Full pp-only search from the live settings (5 models x 3 seeds, + bias / segment guards): nothing else passed (calendar, day/holiday type, kind of day, bands, co-menu, raw, losses MSE/MAE/Huber, the PDF options, 17 settings, 3/7 models). Test 1-3 222.3/258 within 5 g (cooked re-basing 212.3, 1 model), walk-forward 67.3/86, August 134.7/165; 60-day median rule 219 / Aug 132; backtest 2,028 vs rule 2,031 of 2,807. | 30 Nov, later (owner): kind of day from the menu, as Clario (TekionLogic.meal_day_from_menu: veg / non veg biryani / non veg curry from the day's categories; in the app from the non-veg dropdown), and dish names in another word order merged. 5 models x 3 seeds: Test 1-3 226.3/258 (logged veg/nonveg 223.3), +-10% 217.7 (214.3), Aug 136.0 (134.7); live seed 42 227 / Aug 137. Biryani menu planned for a Wednesday: white rice 75-80 g (old 90; eaten ~44) - the weekday still carries part of it (biryani was a Friday on 45 of 46 days). Weekday off fixes that (45 g) but loses on the tests (218.0, +-10% 209.0, Aug 135.3): not kept."
+  },
+  "odessia": {
+    "epochs": 100,
+    "batch": 32,
+    "learning_rate": 0.003,
+    "optimizer": "adam",
+    "loss": "pseudo_huber",
+    "loss_delta": 0.005,
+    "activation": "relu",
+    "item_emb_dim": 8,
+    "dense_units": [
+      64,
+      32
+    ],
+    "dropout": 0.1,
+    "mask_padding": true,
+    "rebase": "eaten",
+    "ensemble": 5,
+    "mg_band": true,
+    "co_menu": false,
+    "target_mode": "category_offset",
+    "early_stopping": 5,
+    "val_split": 0.1,
+    "test_size": 0.2,
+    "_chosen_at": "2026-11-26",
+    "_why": "Owner's choice after the 26 Nov search on the cleaned data (pp only, 5 models x seeds 42/7/123, rule fixed before running): Clario's setup (category offset, pseudo-Huber 5 g, lr 0.003, dropout 0.1, masking, headcount bands 120/230/400, co-menu off, kind of day from the menu, no day/holiday type) + re-basing on eaten. Test 1-3 220.3 vs 150.3/240 within 5 g for the old settings (1 model as served before: 113.3), +-10% 227.0, walk-forward 71.7 vs 50.7/80, Oct 2026 (unseen, opened once) 90.3 vs 54.0/116. No setting on top passed. The kitchen's plan lookup scores the same (220.0, Oct 88) and a 60-day median-eaten rule beat it in the months with waste weighed (368 vs 298/777); the owner chose the model. test_size 0.2 kept as tested. | 26 Nov, later: data rebuilt from the owner's cleaned file (waste imputed where not recorded, Non Veg Dry, rotated days and days with a swapped non-veg value dropped). Search from the live setup (5 models x 3 seeds): nothing passed; 128/64 looked +4 on data with swapped rows, +1.7 and lower +-10% once they were out. Live on the final data: Test 1-3 230.0/240, walk-forward 77.3/80, Oct 67.7/76. No-model plan lookup minus usual waste: 227, Oct 67, backtest 350/775 + 860/1,074 vs the model's 319 + 807 (1 model)."
+  },
+  "tessolve": {
+    "model": "rule",
+    "rebase": "eaten",
+    "rebase_days": 60,
+    "rule_dish_servings": 3,
+    "test_size": 0.05,
+    "_chosen_at": "2026-11-30",
+    "_why": "Owner's choice, 30 Nov ('based on the item, not the overall category ... its recent grammage'): the simple rule, no network. Each dish = its category's median eaten per head over the newest 60 days + the dish's own usual gap to its category (median over its last 3 servings of eaten minus that month's category median; fewer servings: the level). Test 1-3 203/238 within 5 g, June 2026 100/115, backtest (Apr 2025 - Apr 2026) 1,714/1,980. The network searched first: Owner's new file (2,815 rows, 373 days, Jan 2025 - Jun 2026, all veg; boiled / red rice its own category Healthy Rice (owner: two rice boxes); 1 dessert and 29 Jan 2025 removed). Full pp-only search, rule fixed before it ran (5 models x seeds 42/7/123, + bias / kind-of-day guards): Clario's setup + eaten won; nothing on top passed (day/holiday type 198.0 vs 201.7 with 1 model, calendar, losses, the PDF options, settings, 3/7 models). Test 1-3 (17 Apr - 29 May 2026) 201.3/238 within 5 g, +-10% 206.0, median error 3.8%, bias +1.4 g, walk-forward 58.3/80; June 2026 (unseen, opened once) 99.3/115, +-10% 102.0. The old defaults (1 model, as served before): 80.0/238, June 30.7/115. No-model checks: the kitchen's own plan 188/238, June 100/115; 60-day median eaten 199/238, June 99/115. Backtest of that network: 1,607/1,980 (60-day window 1,665); the category-only 60-day rule 199 / 99 / 1,722 (won 11 of 13 months). June was looked at for several options after the search."
+  },
+  "rippling": {
+    "model": "rule",
+    "rebase": "eaten",
+    "rebase_days": 30,
+    "rule_dish_servings": 0,
+    "test_size": 0.05,
+    "_chosen_at": "2026-11-30",
+    "_why": "Owner's choice, 30 Nov: the simple rule, no network. Each dish = its category's median eaten per head over the newest 30 days, per kind of day (biryani / curry / veg day). Why: Rippling eats what the kitchen cooks (waste ~0%): non-veg curry plan 180 g -> 265-270 g (Apr-Jun 2026) -> 200 g (Aug), eaten 155 -> 230 -> 160-175 g; any 60-90-day memory over-plans after a cut. Full pp-only search (5 models x seeds 42/7/123): every 90-day network lost to the no-model checks (best, elu: Test 1-3 69.7/233 within 5 g, Oct 45.7/163, backtest 597/1,753; Clario's setup 65.0 / 46.3 / 639; kitchen's own plan 90 / 56; category average 88 / 60). Rule 30 days: Test 1-3 100/233, Oct 80/163, backtest 741/1,753; network with a 30-day window 95.7 / 81.3 / 669 (failed only the Test 3 walk-forward +-10% check, 37.3 vs 39.7/78); rule 60 days 78 / 45 / 747. Per-dish gaps tried: lower on all three (96-99 / 77-83 / 689-712). October was looked at for several options after the search: a shadow trial is the real proof. | 30 Nov, later (owner overruled the pre-set rule): North / South Veg Dry are two categories, each dish sorted by its name (South: poriyal, palya, thoran, podimas, kootu, avial, coconut ...; the rest North; dataset sheet veg_dry_sides). Test 1-3 95/233 (+-10% 83 vs 92), Oct 90/163, backtest 764/1,753 vs one veg-dry level 100 / 80 / 741. North ate 71-83 g a head a year, South 52-57 g. | 1 Dec (owner: the menu's shape changes; follow the inputs): a kind of day with too few rows in the 30-day window (~4 biryani days) now gets the window's every-day level x its yearly ratio, instead of the every-day level (biryani-day flavour rice 64 g, white rice 56 g; was 89 / 81). Test 1-3 98/233 (+-10% 88), Oct 91/163 (86), backtest 790/1,753 (835) vs 95 / 90 / 764. App: optional second boxes for flavour rice, veg curry, dal and non-veg. A per-dish share on 2-dish days (dal 0.84, non veg curry 0.81, veg curry 0.88 same-month) lowered the backtest (753), so not used."
   }
 }

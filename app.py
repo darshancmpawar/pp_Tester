@@ -30,6 +30,7 @@ from client_logic import get_logic
 from ml_core import (
     ARTIFACT_DIR, artifacts_exist, load_map, norm, fmt_cols, stale_reasons,
     cats_match, get_nv_cats, predict, test_workbook_path, day_kind, get_params, standards_path,
+    learned_standards, STANDARD_MOVE_PCT,
 )
 from planner import (
     build_row, client_plan, fixed_pp_client_plan, vendor_plan,
@@ -221,6 +222,16 @@ def _render_production_plan_tab():
     item_to_subcat      = load_map(CLIENT_KEY, "item_to_subcat")   # "veg pulao" → "pulao"
     category_to_subcats = load_map(CLIENT_KEY, "cat_to_subs")      # "veg dry"   → ["poriyal", ...]
     subcat_by_lower_item = {norm(item): sub for item, sub in item_to_subcat.items()}
+    # Each dish box lists its category's known dishes (owner, 1 Dec: pick instead of typing, so a known dish is not
+    # misspelled into a "new" one); a new dish can still be typed.
+    known_dishes = {}
+    for dish, dish_cat in load_map(CLIENT_KEY, "item_to_cat").items():
+        known_dishes.setdefault(norm(dish_cat), []).append(dish.title())
+    known_dishes = {c: sorted(d) for c, d in known_dishes.items()}
+
+    def dish_box(label, category, box_key):
+        return st.selectbox(label, known_dishes.get(norm(LOGIC.canonicalize_category(category)), []), index=None,
+                            key=box_key, placeholder="Pick a dish or type a new one", accept_new_options=True)
 
     ui_categories  = list(LOGIC.fixed_categories)
     star_categories = {norm(c) for c in LOGIC.star_categories}
@@ -326,7 +337,7 @@ def _render_production_plan_tab():
                         key=key(f"nvc_{nv_index}"),
                     )
                 with item_col:
-                    nonveg_item = st.text_input(f"Non-Veg Item  ({raw_nonveg_cat}):", key=key(f"nvi_{nv_index}"))
+                    nonveg_item = dish_box(f"Non-Veg Item  ({raw_nonveg_cat}):", raw_nonveg_cat, key(f"nvi_{nv_index}"))
 
                 if not nonveg_item:
                     continue
@@ -389,24 +400,24 @@ def _render_production_plan_tab():
     for entry in entries:
         if entry["needs_shared_mg"] or entry["mg"] is None:
             entry["mg"] = client_mg
+    # Veg dishes: for the veg eaters only where the client's data logs them that way (split_veg_mg).
+    veg_dish_mg = (max(client_mg - nonveg_mg_total, 0)
+                   if LOGIC.split_veg_mg and is_nonveg_day and nonveg_rows else client_mg)
 
     # ── MENU ITEMS ──────────────────────────────────────────────────────
     st.markdown('<div class="sec"><span class="sec-icon">🍱</span><span class="sec-label">Menu Items</span></div>', unsafe_allow_html=True)
     # ⭐ marks the premium categories that drive vendor MG and get the
     # aggressive bump. Fallback set is for a client that configured none.
     star_categories_ui = star_categories or {"flavour rice", "flavoured rice", "veg curry", "veg gravy"}
-    north_veg_dry_prediction = None   # see the South-Veg-dry rule in the predict loop
 
     for ui_category in ui_categories:
-        label = f"{'⭐ ' if norm(ui_category) in star_categories_ui else ''}{ui_category}"
-        item  = st.text_input(label, key=key(f"item_{cat_key(ui_category)}"))
+        label = f"{'⭐ ' if norm(LOGIC.canonicalize_category(ui_category)) in star_categories_ui else ''}{ui_category}"
+        item  = dish_box(label, ui_category, key(f"item_{cat_key(ui_category)}"))
         if not item:
             continue
 
         menu.append(item)
-        # Rippling shows "North/South Veg dry" but the model only knows "veg dry".
-        model_category = LOGIC.category_display_map.get(ui_category, ui_category)
-        canon_category = LOGIC.canonicalize_category(model_category)
+        canon_category = LOGIC.canonicalize_category(ui_category)
 
         if canon_category == "salad":
             # Salad is never predicted (fixed PP), so its sub-category is cosmetic.
@@ -424,14 +435,14 @@ def _render_production_plan_tab():
 
         entries.append({
             "item": item, "subcat": subcat, "category": canon_category,
-            "mg": client_mg, "display_category": ui_category, "needs_shared_mg": False,
+            "mg": veg_dish_mg, "display_category": ui_category, "needs_shared_mg": False,
         })
 
     # ── PREDICT BUTTON ──────────────────────────────────────────────────
     st.markdown("<br>", unsafe_allow_html=True)
     button_col, _spacer_col = st.columns([1, 4])
     with button_col:
-        predict_clicked = st.button("Predict", key=key("predict_btn"), use_container_width=True)
+        predict_clicked = st.button("Predict", key=key("predict_btn"), width="stretch")
 
     # ── RESULTS ─────────────────────────────────────────────────────────
     if predict_clicked:
@@ -468,13 +479,7 @@ def _render_production_plan_tab():
                         item_mg         = entry["mg"]
                         display_category = entry["display_category"]
 
-                        if display_category == "South Veg dry" and north_veg_dry_prediction is not None:
-                            # Rippling serves one veg dry recipe at two counters, so
-                            # South mirrors North's PP instead of being predicted twice.
-                            # Relies on "North Veg dry" preceding "South Veg dry" in
-                            # RipplingLogic.fixed_categories.
-                            per_pax, total_qty = north_veg_dry_prediction
-                        elif norm(canon_category) == "salad":
+                        if norm(canon_category) == "salad":
                             # Salad PP is a fixed serving size, not a model output.
                             per_pax   = LOGIC.salad_per_pax
                             total_qty = per_pax * item_mg
@@ -492,18 +497,12 @@ def _render_production_plan_tab():
                             per_pax   = prediction.per_pax
                             total_qty = prediction.total_qty
 
-                        if display_category == "North Veg dry":
-                            north_veg_dry_prediction = (per_pax, total_qty)
-
                         row = build_row(
                             per_pax, total_qty,
                             LOGIC.canonicalize_category(display_category)
                             if display_category != canon_category else canon_category,
                             item, is_nonveg_day, first_nonveg_cat, LOGIC,
                         )
-                        if display_category in ("North Veg dry", "South Veg dry"):
-                            # Keep the operator-facing counter name in the table.
-                            row["Category"] = display_category
                         results.append(row)
         except GateBusy as gate_busy:
             st.warning(str(gate_busy))
@@ -523,7 +522,17 @@ def _render_production_plan_tab():
         else:
             client_plan_df = client_plan(results_df)
 
-        if LOGIC.has_nonveg_toggle and is_nonveg_day and first_nonveg_item:
+        if LOGIC.split_veg_mg and is_nonveg_day and first_nonveg_item:
+            # Veg items are served to everyone, so the client plan lists them × the full headcount (owner,
+            # 24 Nov). Same kg: the per-pax is the model's per-veg-eater kg spread over everyone.
+            nv_cats = {norm(r["cat"]) for r in nonveg_rows}
+            veg_rows = ~client_plan_df["Category"].map(norm).isin(nv_cats)
+            client_plan_df.loc[veg_rows, "Client PP"] = client_plan_df.loc[veg_rows, "Total Qty"] / client_mg
+            mg_chips = (
+                f'<span class="chip chip-blue">Veg items MG: {client_mg:.0f}</span>'
+                f'<span class="chip chip-purple">Non-Veg MG: {nonveg_mg_total:.0f}</span>'
+            )
+        elif LOGIC.has_nonveg_toggle and is_nonveg_day and first_nonveg_item:
             # Toggle clients split one headcount: non-veg eaters are not veg eaters.
             veg_mg = max(client_mg - nonveg_mg_total, 0)
             mg_chips = (
@@ -544,7 +553,7 @@ def _render_production_plan_tab():
         )
         st.dataframe(
             fmt_cols(client_plan_display, ["Per Pax (pp)", "Total Qty(kg)"]),
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
         st.markdown("<br>", unsafe_allow_html=True)
 
@@ -572,7 +581,7 @@ def _render_production_plan_tab():
             )
             st.dataframe(
                 fmt_cols(vendor_plan_df, ["Vendor PP", "Ordered Qty"]),
-                use_container_width=True, hide_index=True,
+                width="stretch", hide_index=True,
             )
             st.markdown("<br>", unsafe_allow_html=True)
 
@@ -613,7 +622,7 @@ def _render_production_plan_tab():
                 )
                 st.dataframe(
                     fmt_cols(aggressive_df, ["Vendor PP", "Ordered Qty"]),
-                    use_container_width=True, hide_index=True,
+                    width="stretch", hide_index=True,
                 )
                 st.markdown("<br>", unsafe_allow_html=True)
 
@@ -625,7 +634,7 @@ def _render_production_plan_tab():
         special_day_col, _spacer_col = st.columns([1, 4])
         with special_day_col:
             apply_special_day = st.button(
-                "Apply Special Day Logic", key=key("apply_special_day"), use_container_width=True,
+                "Apply Special Day Logic", key=key("apply_special_day"), width="stretch",
             )
         if apply_special_day:
             adjusted_mg, reduction_pct = special_day_mg(
@@ -718,6 +727,12 @@ def _data_study(client_key, data_mtime, standards_mtime):
     return test_model.data_study(client_key)
 
 
+@st.cache_data(show_spinner="Reading the newest data…", max_entries=20)
+def _learned_standards(client_key, data_mtime, model_mtime):
+    """Standards learned from the dataset now vs at the last retrain; the mtimes re-run it when either changes."""
+    return learned_standards(client_key, CLIENT_INFO["dataset"], LOGIC)
+
+
 def _mtime(path):
     return os.path.getmtime(path) if path and os.path.exists(path) else 0
 
@@ -737,29 +752,40 @@ def _render_model_test_section():
 
     # ── 1. Learning curve ───────────────────────────────────────────────
     st.markdown("#### 1. Learning curve")
+    params = get_params(CLIENT_KEY)
+    rule = params["model"] == "rule"
+    model_path = os.path.join(ARTIFACT_DIR, f"{CLIENT_KEY}_{'rule.pkl' if rule else 'per_pax_tf_model.keras'}")
     hist = test_model.fit_history(CLIENT_KEY)
-    if hist is None:
+    if rule:
+        st.info(f"Simple rule, no network: each dish is its category's median eaten per head over the newest "
+                f"{params['rebase_days']} days"
+                + (f", plus the dish's own usual gap from its last {params['rule_dish_servings']} servings"
+                   if params["rule_dish_servings"] else "") + ". Nothing is trained, so there is no learning curve.")
+    elif hist is None:
         st.info("No training history for this model yet — click **Retrain model**.")
         return
-    verdict, explanation = test_model.fit_diagnosis(hist)
-    (st.success if verdict == "good fit" else st.warning)(f"**{verdict.capitalize()}** — {explanation}")
-    st.altair_chart(_fit_chart(hist), width="stretch")
+    else:
+        verdict, explanation = test_model.fit_diagnosis(hist)
+        (st.success if verdict == "good fit" else st.warning)(f"**{verdict.capitalize()}** — {explanation}")
+        st.altair_chart(_fit_chart(hist), width="stretch")
     try:
         with predict_gate():
-            ev = _live_evaluation(CLIENT_KEY, _mtime(os.path.join(ARTIFACT_DIR, f"{CLIENT_KEY}_per_pax_tf_model.keras")),
-                                  _mtime(test_workbook_path(CLIENT_KEY)))
+            ev = _live_evaluation(CLIENT_KEY, _mtime(model_path), _mtime(test_workbook_path(CLIENT_KEY)))
     except GateBusy as gate_busy:
         st.warning(str(gate_busy))
         return
     n_models = sum(r["Model"].startswith("Model ") for r in ev["models"])
-    st.caption(f"Model 1{f' of {n_models}' if n_models > 1 else ''}. ◯ marks the epoch early stopping "
-               "kept: the one with the lowest validation loss.")
-    if "val_rmse" in hist:   # the curve's number at the kept epoch vs the same number measured now
+    if not rule:
+        st.caption(f"Model 1{f' of {n_models}' if n_models > 1 else ''}. ◯ marks the epoch early stopping "
+                   "kept: the one with the lowest validation loss.")
+    if rule:
+        pass
+    elif "val_rmse" in hist:   # the curve's number at the kept epoch vs the same number measured now
         kept = hist["val_loss"].index(min(hist["val_loss"]))
         on_curve, now = hist["val_rmse"][kept], ev["curve_check"]
         if abs(on_curve - now) < 0.00005:
             st.caption(f"✓ In sync with the model on disk: model 1's raw validation RMSE at the kept epoch "
-                       f"(before calibration and 5 g rounding) is {on_curve:.4f} pp on the curve and {now:.4f} pp "
+                       f"(before 5 g rounding) is {on_curve:.4f} pp on the curve and {now:.4f} pp "
                        "measured now.")
         else:
             st.warning(f"This curve does not match the model on disk: {on_curve:.4f} pp on the curve, {now:.4f} pp "
@@ -768,8 +794,7 @@ def _render_model_test_section():
         st.caption("Retrain to check this curve against the model on disk.")
 
     # ── 2. Settings and the averaged models ─────────────────────────────
-    st.markdown("#### 2. Settings and the averaged models")
-    params = get_params(CLIENT_KEY)
+    st.markdown("#### 2. Settings" + ("" if rule else " and the averaged models"))
     settings = [{"Setting": k, "Value": ", ".join(map(str, v)) if isinstance(v, list) else str(v),
                  "What it does": test_model.SETTING_NOTES.get(k, "")}
                 for k, v in params.items() if not k.startswith("_")]
@@ -777,17 +802,31 @@ def _render_model_test_section():
                      "Value": "from the menu" if getattr(LOGIC, "meal_day_from_menu", False) else "as logged",
                      "What it does": "veg, or the day's non-veg category (from the menu: the one picked above)"})
     st.dataframe(pd.DataFrame(settings), hide_index=True, width="stretch")
-    models, meta = pd.DataFrame(ev["models"]), hist.get("models", [])   # meta: what only training knows
-    for pos, (col, k) in enumerate((("Seed", "seed"), ("Epochs run", "epochs_run"), ("Best epoch", "best_epoch")), 1):
-        models.insert(pos, col, [str(meta[i][k]) if i < len(meta) else "—" for i in range(len(models))])
-    st.dataframe(models, hide_index=True, width="stretch", column_config={
-        **{c: st.column_config.NumberColumn(format="%.4f") for c in ("Validation RMSE (pp)", "Internal test RMSE (pp)")},
-        "Internal test within 5 g (%)": st.column_config.NumberColumn(format="%.1f%%")})
-    st.caption("Errors measured now from the model files, as the app serves them (calibrated, rounded to 5 g) and "
-               "scored like the overall table below, so the average's row matches it. That is why model 1 reads "
-               "higher here than its raw value on the learning curve. Seed, epochs run and best epoch come from "
-               "training" + ("." if meta else "; retrain to see them."))
-    if params["rebase"] and os.path.exists(standards_path(CLIENT_KEY)):
+    if not rule:
+        models, meta = pd.DataFrame(ev["models"]), hist.get("models", [])   # meta: what only training knows
+        for pos, (col, k) in enumerate((("Seed", "seed"), ("Epochs run", "epochs_run"), ("Best epoch", "best_epoch")), 1):
+            models.insert(pos, col, [str(meta[i][k]) if i < len(meta) else "—" for i in range(len(models))])
+        st.dataframe(models, hide_index=True, width="stretch", column_config={
+            **{c: st.column_config.NumberColumn(format="%.4f") for c in ("Validation RMSE (pp)", "Internal test RMSE (pp)")},
+            "Internal test within 5 g (%)": st.column_config.NumberColumn(format="%.1f%%")})
+        st.caption("Errors measured now from the model files, as the app serves them (rounded to 5 g) and "
+                   "scored like the overall table below, so the average's row matches it. That is why model 1 reads "
+                   "higher here than its raw value on the learning curve. Seed, epochs run and best epoch come from "
+                   "training" + ("." if meta else "; retrain to see them."))
+    if params["rebase"] in ("auto", "eaten"):
+        learned = _learned_standards(CLIENT_KEY, _mtime(CLIENT_INFO.get("dataset")), _mtime(model_path))
+        moved = learned[learned["change %"].abs() > STANDARD_MOVE_PCT] if "change %" in learned else learned.iloc[:0]
+        if not moved.empty:
+            st.warning(f"The newest data moved {len(moved)} standard portion(s) more than {STANDARD_MOVE_PCT}% since "
+                       "the last retrain — the kitchen may have changed them. Retrain to follow: "
+                       + ", ".join(f"{r.category} {r.day or 'every day'} {r['grams at last retrain']:.0f} → "
+                                   f"{r['grams now']:.0f} g" for _, r in moved.iterrows()))
+        with st.expander(f"Standard portions learned from the newest {params['rebase_days']} days "
+                         + ("(the rule's category levels, eaten)" if rule else "(auto re-basing)")):
+            st.dataframe(learned, hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(format="%.0f")
+                                        for c in ("grams now", "grams at last retrain", "change %")})
+    elif params["rebase"] and os.path.exists(standards_path(CLIENT_KEY)):
         with st.expander("Standard portions used for re-basing"):
             st.dataframe(pd.read_csv(standards_path(CLIENT_KEY)), hide_index=True, width="stretch")
 
@@ -848,7 +887,7 @@ def _render_model_test_section():
     st.caption(f"Predicted and expected pp both on the app's 5 g grid. Within 5 g: within one serving-spoon step "
                f"(0.005 pp) of expected; exact: the same step. Days over {test_model.DAY_TARGET:.0%}: days where more "
                f"than {test_model.DAY_TARGET:.0%} of the dishes were within 5 g. Short / over: predicted more than "
-               f"{test_model.WITHIN_PCT:.0f}% below / above expected. The validation rows also set the calibration, "
+               f"{test_model.WITHIN_PCT:.0f}% below / above expected. Early stopping watches the validation rows, "
                "so they flatter the model; validation and internal test are judged at today's standard portions.")
 
 
